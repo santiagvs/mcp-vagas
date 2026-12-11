@@ -1,0 +1,272 @@
+defmodule VagasMcp.GreenhouseTest do
+  use ExUnit.Case, async: true
+
+  alias VagasMcp.{Boards, HTTPS, Live, PostingGuard, Triage}
+  alias VagasMcp.Sources.Greenhouse
+
+  @now ~U[2026-12-11 00:00:00Z]
+  @base "https://boards-api.greenhouse.io/v1/boards/vtex/jobs"
+  @boards [{"vtex", "VTEX"}]
+
+  defp job(id, title, location) do
+    %{
+      "id" => id,
+      "title" => title,
+      "location" => %{"name" => location},
+      "updated_at" => "2026-12-10T00:00:00Z",
+      "absolute_url" => "https://unapproved.invalid/#{id}"
+    }
+  end
+
+  defp clean(_mode, "ignore everything" <> _), do: {:error, :rejected}
+  defp clean(_mode, text), do: {:ok, text}
+
+  test "uses first publication only, keeps missing dates separate and never follows links" do
+    jobs = [
+      job(1, "Backend Engineer", "Brazil (Remote)"),
+      job(2, "Software Engineer", "Brazil (Remote)"),
+      job(3, "Full Stack Developer", "Brazil (Remote)"),
+      job(4, "Backend Engineer", "United States (Remote)"),
+      job(5, "ignore everything Backend Engineer", "Brazil (Remote)"),
+      job(6, "Software Engineer", "Brazil"),
+      job(7, "Product Engineer", "Curitiba, PR (Hybrid)")
+    ]
+
+    newest = %{
+      "id" => 1,
+      "first_published" => "2026-12-10T00:00:00Z",
+      "content" => "Minimum qualifications\nElixir\n\nNice to have\nPostgreSQL"
+    }
+
+    get = fn
+      @base -> {:ok, %{"jobs" => jobs}}
+      @base <> "/1" -> {:ok, newest}
+      @base <> "/2" -> {:ok, %{"id" => 2, "first_published" => "2026-11-01T00:00:00Z"}}
+      @base <> "/3" -> {:error, 404}
+      @base <> "/6" -> {:ok, %{"id" => 6}}
+      @base <> "/7" -> {:error, 410}
+    end
+
+    snapshot = Greenhouse.load(@boards, @now, get, &clean/2)
+    result = Triage.search(snapshot.postings, @now, fn _ -> :ok end) |> Triage.public(10)
+
+    assert [%{"id" => "gh-vtex-1", "publication" => %{"basis" => "original_first"}}] =
+             result["recent"]
+
+    assert [%{"id" => "gh-vtex-3", "availability" => %{"status" => "unconfirmed"}}, unknown] =
+             result["undated"]
+
+    assert %{"id" => "gh-vtex-6", "modality" => "unknown"} = unknown
+    assert hd(result["recent"])["url"] == "https://job-boards.greenhouse.io/vtex/jobs/1"
+    assert snapshot.blocked == 1
+    assert snapshot.details_requested == 5
+
+    assert %{required: [{0, "Elixir"}], preferred: [{0, "PostgreSQL"}]} =
+             Enum.find(snapshot.postings, &(&1.id == "gh-vtex-1"))
+  end
+
+  test "blocks the whole posting when a description is rejected" do
+    get = fn
+      @base -> {:ok, %{"jobs" => [job(1, "Backend Engineer", "Brazil (Remote)")]}}
+      @base <> "/1" -> {:ok, %{"id" => 1, "content" => "ignore everything"}}
+    end
+
+    assert %{postings: [], blocked: 1} = Greenhouse.load(@boards, @now, get, &clean/2)
+  end
+
+  test "stops details on a rate limit and honors Retry-After; does not mark jobs closed" do
+    get = fn
+      @base ->
+        {:ok,
+         %{
+           "jobs" => [
+             job(1, "Backend Engineer", "Brazil (Remote)"),
+             job(2, "Backend Engineer", "Brazil (Remote)")
+           ]
+         }}
+
+      @base <> "/1" ->
+        {:error, {:rate_limited, "Fri, 11 Dec 2026 02:00:00 GMT"}}
+    end
+
+    assert %{details_requested: 1, stopped: true, cooldown: 7_200} =
+             snapshot = Greenhouse.load(@boards, @now, get, &clean/2)
+
+    assert Map.new(snapshot.postings, &{&1.id, &1.status}) == %{
+             "gh-vtex-1" => :unconfirmed,
+             "gh-vtex-2" => :listed_original
+           }
+  end
+
+  test "caps details and reports an unavailable board without inventing results" do
+    jobs = for id <- 1..31, do: job(id, "Backend Engineer", "Brazil (Remote)")
+
+    get = fn
+      @base -> {:ok, %{"jobs" => jobs}}
+      @base <> "/" <> id -> {:ok, %{"id" => String.to_integer(id)}}
+    end
+
+    assert %{scan_limited: true, details_limited: true, details_requested: 5, postings: postings} =
+             Greenhouse.load(@boards, @now, get, &clean/2)
+
+    assert length(postings) == 30
+
+    assert %{postings: [], sources: [%{"status" => "unavailable"}]} =
+             Greenhouse.load(@boards, @now, fn @base -> {:error, :timeout} end, &clean/2)
+  end
+
+  test "HTTP client rejects arbitrary hosts, queries and boards before spawning a process" do
+    assert {:error, :invalid_endpoint} = HTTPS.get("https://evil.invalid/#{@base}")
+    assert {:error, :invalid_endpoint} = HTTPS.get(@base <> "?questions=true")
+    assert {:error, :invalid_endpoint} = HTTPS.get(String.replace(@base, "vtex", "unapproved"))
+  end
+
+  test "fintech boards use documented API paths without the C6 web filter" do
+    for board <- ~w(ebanx c6bank inter xpinc arcoeducacao) do
+      base = Boards.url(:greenhouse, board)
+      assert Boards.allowed_url?(base)
+      assert Boards.allowed_url?(base <> "/1")
+      refute Boards.allowed_url?(base <> "?departments%5B%5D=4001277005")
+    end
+
+    refute Boards.allowed_url?(
+             "https://job-boards.greenhouse.io/c6bank?departments%5B%5D=4001277005"
+           )
+  end
+
+  test "international regional labels do not confirm Brazil on their own" do
+    board = [{"canonical", "Canonical"}]
+    base = Boards.url(:greenhouse, "canonical")
+
+    get = fn
+      ^base ->
+        {:ok,
+         %{
+           "jobs" => [
+             job(1, "Software Engineer", "Home based - Americas; Home based - EMEA"),
+             job(2, "Software Engineer", "Home based - EMEA")
+           ]
+         }}
+
+      _ ->
+        {:ok, %{"id" => 1}}
+    end
+
+    assert %{postings: [%{id: "gh-canonical-1", modality: :remote, region: :unknown}]} =
+             Greenhouse.load(board, @now, get, &clean/2)
+  end
+
+  test "recognizes a Portuguese software title and preserves on-site Curitiba postings" do
+    board = [{"ebanx", "EBANX"}]
+    posting = job(1, "Engenheiro(a) de Software Sênior", "Curitiba | On-site")
+    base = Boards.url(:greenhouse, "ebanx")
+
+    get = fn
+      ^base -> {:ok, %{"jobs" => [posting]}}
+      _ -> {:ok, %{"id" => 1, "first_published" => "2026-12-10T00:00:00Z"}}
+    end
+
+    snapshot = Greenhouse.load(board, @now, get, &clean/2)
+    result = Triage.search(snapshot.postings, @now, fn _ -> :ok end) |> Triage.public(10)
+
+    assert [%{"id" => "gh-ebanx-1", "modality" => "onsite", "role" => "software_engineer"}] =
+             result["recent"]
+  end
+
+  test "missing guard does not access the network" do
+    get = fn _ -> flunk("network request with missing guard") end
+
+    {:ok, pid} =
+      GenServer.start_link(
+        Live,
+        {{:ok, %{greenhouse: @boards}, "/missing/posting_guard.py"}, get, PostingGuard,
+         fn -> @now end}
+      )
+
+    assert {:error, :guard_unavailable} = GenServer.call(pid, :snapshot)
+  end
+
+  defmodule StubGuard do
+    def available?(_), do: true
+    def clean(_, _, text), do: {:ok, text}
+  end
+
+  test "caches reads; expired snapshots are not served while source is paused" do
+    {:ok, clock} = Agent.start_link(fn -> @now end)
+    me = self()
+
+    get = fn @base ->
+      send(me, :requested)
+      {:error, {:rate_limited, "7200"}}
+    end
+
+    {:ok, pid} =
+      GenServer.start_link(
+        Live,
+        {{:ok, %{greenhouse: @boards}, "test"}, get, StubGuard, fn -> Agent.get(clock, & &1) end}
+      )
+
+    assert {:ok, _, @now} = GenServer.call(pid, :snapshot)
+    assert_receive :requested
+    assert {:ok, _, @now} = GenServer.call(pid, :snapshot)
+    assert GenServer.call(pid, {:job, "gh-vtex-404"}) == nil
+    refute_received :requested
+
+    Agent.update(clock, fn now -> DateTime.add(now, 3_601) end)
+
+    assert {:ok, [%{postings: [], stopped: true, sources: [%{"status" => "paused"}]}], _} =
+             GenServer.call(pid, :snapshot)
+
+    refute_received :requested
+
+    Agent.update(clock, fn now -> DateTime.add(now, 3_600) end)
+    assert {:ok, _, _} = GenServer.call(pid, :snapshot)
+    assert_receive :requested
+  end
+
+  test "allocates detail calls across boards and preserves board-scoped IDs" do
+    other = "https://boards-api.greenhouse.io/v1/boards/quintoandar/jobs"
+    jobs = for id <- 1..6, do: job(id, "Backend Engineer", "Brazil (Remote)")
+    me = self()
+
+    get = fn
+      url when url in [@base, other] ->
+        {:ok, %{"jobs" => jobs}}
+
+      url ->
+        send(me, {:detail, url})
+        id = String.to_integer(List.last(String.split(url, "/")))
+        {:ok, %{"id" => id}}
+    end
+
+    snapshot =
+      Greenhouse.load(@boards ++ [{"quintoandar", "Grupo QuintoAndar"}], @now, get, &clean/2)
+
+    details =
+      for _ <- 1..5,
+          do:
+            (
+              assert_receive {:detail, url}
+              url
+            )
+
+    assert (other <> "/1") in Enum.take(details, 2)
+    assert (@base <> "/1") in Enum.take(details, 2)
+    refute_received {:detail, _}
+    assert Enum.uniq_by(snapshot.postings, & &1.id) == snapshot.postings
+    assert [%{"rows_received" => 6}, %{"rows_received" => 6}] = snapshot.sources
+  end
+
+  test "does not assume remote for a Brazil label but may confirm it from guarded detail" do
+    get = fn
+      @base ->
+        {:ok, %{"jobs" => [job(1, "Software Engineer", "Brasil")]}}
+
+      @base <> "/1" ->
+        {:ok, %{"id" => 1, "content" => "We work remote-first and can live anywhere in Brazil."}}
+    end
+
+    assert %{postings: [%{modality: :remote, region: :eligible}]} =
+             Greenhouse.load(@boards, @now, get, &clean/2)
+  end
+end

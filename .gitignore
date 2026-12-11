@@ -1,0 +1,15 @@
+/_build/
+/deps/
+/cover/
+/erl_crash.dump
+/opencode.json
+/opencode.jsonc
+/opencode.local.jsonc
+/.opencode/opencode.json
+/.opencode/opencode.jsonc
+/.env
+/.env.*
+/.local/
+/job_search_tracker.csv
+/job_scraper/seen_jobs.json
+__pycache__/
