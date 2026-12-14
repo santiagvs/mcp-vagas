@@ -267,6 +267,33 @@ def verify_deadline(probe):
     return {"mode": "fixture", "coverage_partial": True, "attempted": 2}
 
 
+def verify_native_fixture(probe):
+    assert VERSION in probe.request("server/discover")["supportedVersions"]
+    assert {item["name"] for item in probe.request("tools/list")["tools"]} == {
+        "get_job", "list_sources", "search_jobs",
+    }
+    assert probe.tool("list_sources")["structuredContent"]["guard"] == "native"
+    response = probe.tool("search_jobs", role="backend")
+    data = response["structuredContent"]
+    assert data["blocked_by_guard"] == 2 and data["history_checked"] is False
+    assert {job["id"] for job in data["recent"]} == {
+        "gh-vtex-1", "ashby-nubank-a0000000-0000-4000-8000-000000000001",
+    }
+    assert "FIXTURE_PRIVATE_MARKER" not in json.dumps(response)
+    assert probe.tool("get_job", id="gh-vtex-1")["structuredContent"]["description"] is None
+    for job_id in ("gh-vtex-2", "gh-vtex-3"):
+        assert probe.tool("get_job", id=job_id)["isError"] is True
+    return {"protocol": VERSION, "guard": "native", "allowed": 2, "blocked": 2}
+
+
+def verify_native_startup(probe):
+    assert VERSION in probe.request("server/discover")["supportedVersions"]
+    sources = probe.tool("list_sources")["structuredContent"]
+    assert sources["guard"] == "native" and sources["network_sources_enabled"] is True
+    # Discovery and source status are read-only here. Only the injected
+    # fixture, not this actual startup path, receives a search call.
+
+
 def verify_gupy(probe, fixture=False):
     discover = probe.request("server/discover")
     assert VERSION in discover["supportedVersions"]
@@ -415,6 +442,7 @@ def main():
     modes.add_argument("--live-no-guard", action="store_true")
     modes.add_argument("--offline-deadline", action="store_true")
     modes.add_argument("--offline-gupy", action="store_true")
+    modes.add_argument("--offline-native", metavar="ARTIFACT", help="Native guard fixture; never contacts a board.")
     modes.add_argument("--gupy-pilot", action="store_true", help="One Gupy pilot search, only after separate approval.")
     modes.add_argument("--live", action="store_true", help="Query the real VTEX board once.")
     modes.add_argument("--expanded", action="store_true", help="Query the four proposed boards once.")
@@ -442,6 +470,33 @@ def main():
         if options.offline_deadline:
             command = COMMAND[:-2] + ["test/support/stdio_deadline_fixture.exs.fixture"]
             print(json.dumps(run(env, verify_deadline, timeout=6, command=command)))
+            return
+        if options.offline_native:
+            artifact = os.path.abspath(options.offline_native)
+            if not os.path.isdir(artifact):
+                parser.error("--offline-native requires a prepared artifact directory")
+            env.update({
+                "VAGAS_SOURCE": "boards",
+                "VAGAS_GREENHOUSE_BOARDS": "vtex",
+                "VAGAS_ASHBY_BOARDS": "nubank",
+                "VAGAS_GUARD_BACKEND": "native",
+            })
+            missing = run(
+                env, lambda probe: verify_missing_guard(probe, (("greenhouse", "vtex"), ("ashby", "nubank"))), timeout=6,
+            )
+            command = [
+                "elixir", "--erl", "-noinput",
+                "-pa", "_build/dev/lib/vagas_mcp/ebin",
+                "-pa", "_build/dev/lib/snodo/ebin",
+                "-pa", artifact,
+            ]
+            run(env, verify_native_startup, timeout=6, command=command + [
+                "-e", "{:ok, _} = Application.ensure_all_started(:vagas_mcp); VagasMcp.Server.serve()",
+            ])
+            result = run(env, verify_native_fixture, timeout=6, command=command + [
+                "test/support/stdio_native_fixture.exs.fixture",
+            ])
+            print(json.dumps({**result, "missing_artifact_blocks": missing["guard"] == "unavailable"}))
             return
         if options.offline_gupy:
             path = os.path.join(tmp, "posting_guard.py")

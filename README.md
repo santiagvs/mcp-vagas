@@ -42,7 +42,8 @@ python3 -B test/support/stdio_probe.py
 Um cliente MCP pode iniciar este comando na raiz do projeto, depois da compilação:
 
 ```sh
-elixir --erl -noinput -S mix run --no-compile -e 'VagasMcp.Server.serve()'
+elixir --erl -noinput -S mix run --no-compile \
+  -e 'VagasMcp.Server.serve()'
 ```
 
 O cliente descobre o servidor com `server/discover`, lê os esquemas em `tools/list` e usa `tools/call` para invocar `list_sources`, `search_jobs` ou `get_job`. Para testar uma busca de backend, envie `{"role":"backend","limit":5}` como argumentos de `search_jobs`. Use um ID retornado para pedir os detalhes em `get_job`. Rode `test/support/stdio_probe.py` para testar a sequência sem digitar mensagens JSON-RPC.
@@ -53,11 +54,9 @@ Para buscar contratações iniciais nos boards configurados, passe `{"founding_o
 
 O MCP não depende de um modelo específico nem do agente `ai-job-search`. **Quem precisa ser compatível é o aplicativo que conecta ao MCP:** ele precisa poder iniciar um processo local por `stdio`, falar a revisão `2026-07-28` e permitir que o agente chame as ferramentas.
 
-| Aplicativo | Compatibilidade com este projeto |
-| --- | --- |
-| [OpenCode V2](https://opencode.ai/docs/mcp-servers) | Validado em Linux com `protocol: "2026-07-28"`. Agentes desse OpenCode podem usar `vagas` se tiverem permissão, independentemente do provedor do modelo. |
-| [Claude Code](https://code.claude.com/docs/en/mcp), [Codex local](https://developers.openai.com/codex/mcp) e [VS Code com Copilot](https://code.visualstudio.com/docs/agent-customization/mcp-servers) | Documentam MCP local por `stdio`, mas **não foram testados com este servidor**. A versão instalada precisa falar `2026-07-28`; clientes que só enviam `initialize` legado não conectam na configuração atual. |
-| [ChatGPT web](https://developers.openai.com/codex/mcp#connect-an-existing-mcp-server), [Claude.ai web](https://claude.com/docs/connectors) e outros portais que só aceitam URL de MCP remoto | Não conectam diretamente: este servidor não tem URL, porta HTTP nem endpoint hospedado. |
+- **[OpenCode V2](https://opencode.ai/docs/mcp-servers)**: Validado em Linux com `protocol: "2026-07-28"`. Agentes desse OpenCode podem usar `vagas` se tiverem permissão, independentemente do provedor do modelo.
+- **[Claude Code](https://code.claude.com/docs/en/mcp), [Codex local](https://developers.openai.com/codex/mcp) e [VS Code com Copilot](https://code.visualstudio.com/docs/agent-customization/mcp-servers)**: Documentam MCP local por `stdio`, mas **não foram testados com este servidor**. A versão instalada precisa falar `2026-07-28`; clientes que só enviam `initialize` legado não conectam na configuração atual.
+- **[ChatGPT web](https://developers.openai.com/codex/mcp#connect-an-existing-mcp-server), [Claude.ai web](https://claude.com/docs/connectors) e outros portais que só aceitam URL de MCP remoto**: Não conectam diretamente: este servidor não tem URL, porta HTTP nem endpoint hospedado.
 
 Exemplo mínimo do OpenCode V2 para iniciar em modo simulado. Use um `cwd` absoluto e um `elixir` acessível no `PATH` do aplicativo. Não adicione `VAGAS_*` para o primeiro teste.
 
@@ -69,7 +68,17 @@ Exemplo mínimo do OpenCode V2 para iniciar em modo simulado. Use um `cwd` absol
       "vagas": {
         "type": "local",
         "cwd": "/caminho/para/mcp-linkedin",
-        "command": ["elixir", "--erl", "-noinput", "-S", "mix", "run", "--no-compile", "-e", "VagasMcp.Server.serve()"],
+        "command": [
+          "elixir",
+          "--erl",
+          "-noinput",
+          "-S",
+          "mix",
+          "run",
+          "--no-compile",
+          "-e",
+          "VagasMcp.Server.serve()"
+        ],
         "protocol": "2026-07-28"
       }
     }
@@ -83,14 +92,14 @@ Na sessão do OpenCode que tiver `vagas` configurado, use `/mcps` para verificar
 
 O servidor inicia por `stdio` como no modo simulado. Para o modo real, forneça localmente o `posting_guard.py` canônico compatível e seu `page_decode.py`: esses arquivos **não vêm com o clone**. Sem o guard, nenhuma vaga externa é liberada e não há consulta à rede.
 
+A [integração nativa em Elixir](docs/guard-nativo.md) está disponível nesta branch para revisão offline, sem mudar o guard usado pelo OpenCode.
+
 A configuração usada no piloto local de `vagas` recebeu:
 
-| Variável de ambiente | Valor no `ai-job-search` |
-| --- | --- |
-| `VAGAS_SOURCE` | `boards` |
-| `VAGAS_GREENHOUSE_BOARDS` | `ebanx,c6bank,inter,arcoeducacao,xpinc,vtex` |
-| `VAGAS_ASHBY_BOARDS` | `nubank,alternativepayments` |
-| `VAGAS_POSTING_GUARD` | Caminho absoluto para o `posting_guard.py` no checkout separado |
+- **`VAGAS_SOURCE`**: `boards`
+- **`VAGAS_GREENHOUSE_BOARDS`**: `ebanx,c6bank,inter,arcoeducacao,xpinc,vtex`
+- **`VAGAS_ASHBY_BOARDS`**: `nubank,alternativepayments`
+- **`VAGAS_POSTING_GUARD`**: Caminho absoluto para o `posting_guard.py` no checkout separado
 
 Use `list_sources` para conferir a configuração sem consultar as fontes. `search_jobs` consulta os boards e verifica até cinco detalhes no Greenhouse, respeitando o [orçamento do piloto](docs/fontes.md#piloto-fintech-e-curitiba); os detalhes do Ashby vêm na listagem. Chamadas adicionais usam o cache; `get_job` não faz requisições externas. A descrição completa fica no link do empregador.
 

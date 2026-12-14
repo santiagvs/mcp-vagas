@@ -62,8 +62,19 @@ defmodule VagasMcp.PostingGuard do
   def decode(0, output) do
     with [verdict, rest] <- :binary.split(output, "\n--- findings ---\n"),
          [json, text] <- :binary.split(rest, "\n--- text ---\n"),
-         {:ok, %{"verdict" => ^verdict} = findings} <- JSON.decode(json),
-         true <- clean_verdict?(verdict, findings),
+         {:ok, %{"verdict" => ^verdict} = findings} <- JSON.decode(json) do
+      approve(text, findings)
+    else
+      _ -> {:error, :guard_rejected}
+    end
+  end
+
+  def decode(_status, _output), do: {:error, :guard_rejected}
+
+  @doc false
+  def approve(text, %{"verdict" => verdict} = findings)
+      when is_binary(text) and is_binary(verdict) do
+    with true <- clean_verdict?(verdict, findings),
          true <- String.valid?(text),
          text <- String.trim(text),
          false <- text == "" or Regex.match?(~r/<\/?[a-z][^>]*>/iu, text) do
@@ -73,7 +84,7 @@ defmodule VagasMcp.PostingGuard do
     end
   end
 
-  def decode(_status, _output), do: {:error, :guard_rejected}
+  def approve(_, _), do: {:error, :guard_rejected}
 
   defp clean_verdict?(verdict, %{
          "hidden_blocks" => [],
