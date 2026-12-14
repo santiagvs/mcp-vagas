@@ -2,12 +2,10 @@
 
 ## Componentes
 
-| Componente | Responsabilidade |
-| --- | --- |
-| Adaptadores de vagas | Ler respostas simuladas ou de fontes habilitadas, normalizar campos e preservar a procedência. |
-| Adaptador do guard | A simulação usa vereditos fictícios. O modo real chama `posting_guard.py` canônico por caminho fixo, sem shell nem ambiente herdado. Valida a saída e bloqueia anúncios com alertas, falha ou conteúdo inválido. Se o guard estiver ausente, nem inicia a consulta externa. |
-| Núcleo de triagem | Filtrar por cargo, data e local, deduplicar, conferir status e preparar as evidências da vaga. No modo privado, cruzar vagas com perfil e histórico. |
-| Interfaces | CLI local para a triagem privada e servidor [Snodo](https://hexdocs.pm/snodo/) para acesso de leitura a vagas via [MCP `stdio`](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio). |
+- **Adaptadores de vagas**: Ler respostas simuladas ou de fontes habilitadas, normalizar campos e preservar a procedência.
+- **Adaptador do guard**: A simulação usa vereditos fictícios. O modo real chama `posting_guard.py` canônico por caminho fixo, sem shell nem ambiente herdado. Valida a saída e bloqueia anúncios com alertas, falha ou conteúdo inválido. Se o guard estiver ausente, nem inicia a consulta externa.
+- **Núcleo de triagem**: Filtrar por cargo, data e local, deduplicar, conferir status e preparar as evidências da vaga. No modo privado, cruzar vagas com perfil e histórico.
+- **Interfaces**: CLI local para a triagem privada e servidor [Snodo](https://hexdocs.pm/snodo/) para acesso de leitura a vagas via [MCP `stdio`](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio).
 
 Use memória para o MVP. Quando a fonte permitir, use a descrição limpa em memória para triagem; não a devolva no MCP real nem registre conteúdo bruto em logs. A leitura integral acontece no link oficial, fora do MCP. Não renderize HTML, execute scripts nem siga links ou instruções do anúncio. Um guard reduz o risco, mas não transforma conteúdo externo em instrução confiável.
 
@@ -21,12 +19,10 @@ Use memória para o MVP. Quando a fonte permitir, use a descrição limpa em mem
 
 ## Fronteira entre a CLI e o MCP
 
-| Interface | Acesso previsto |
-| --- | --- |
-| `search_jobs` | Buscar por categorias predefinidas. `recent` e `undated` separam datas na lista principal; `ambitious` inclui sênior e Founding com geografia compatível; `location_review` tem precedência quando a localização não está confirmada. As duas últimas mantêm `publication` por vaga (sem data não conta como recente). O limite total é aplicado nessa ordem. Sem URLs, caminhos ou dados pessoais como argumentos. |
-| `get_job` | No modo real, recuperar por ID uma vaga conhecida e não expirada no cache: metadados, link oficial, evidências e requisitos triados, com `description: null`. No simulado, pode devolver a descrição fictícia. Sem tráfego externo, URLs arbitrárias ou sinais privados. |
-| `list_sources` | Mostrar as fontes habilitadas e as limitações de cobertura, datas e verificação, sem revelar configuração sensível. |
-| CLI local | Exibir o relatório de aderência e filtrar candidaturas anteriores. Executar no terminal do usuário, fora do contexto de um modelo remoto. |
+- **`search_jobs`**: Buscar por categorias predefinidas. `recent` e `undated` separam datas na lista principal; `ambitious` inclui sênior e Founding com geografia compatível; `location_review` tem precedência quando a localização não está confirmada. As duas últimas mantêm `publication` por vaga (sem data não conta como recente). O limite total é aplicado nessa ordem. Sem URLs, caminhos ou dados pessoais como argumentos.
+- **`get_job`**: No modo real, recuperar por ID uma vaga conhecida e não expirada no cache: metadados, link oficial, evidências e requisitos triados, com `description: null`. No simulado, pode devolver a descrição fictícia. Sem tráfego externo, URLs arbitrárias ou sinais privados.
+- **`list_sources`**: Mostrar as fontes habilitadas e as limitações de cobertura, datas e verificação, sem revelar configuração sensível.
+- **CLI local**: Exibir o relatório de aderência e filtrar candidaturas anteriores. Executar no terminal do usuário, fora do contexto de um modelo remoto.
 
 Reutilize as fontes canônicas em leitura. Se elas não existirem, proponha um formato em vez de assumir um cadastro em produção. Não exponha no MCP nem dados do perfil nem sinais indiretos, como o conjunto de vagas excluídas pelo histórico. A presença de um modelo local ou o consentimento futuro para compartilhar dados exige revisão da configuração e do escopo; não faz parte do MVP.
 
@@ -58,7 +54,11 @@ O lockfile resolveu apenas `snodo` `0.5.0` pelo Hex oficial. A auditoria Hex nã
   "protocol": "2026-07-28",
   "mode": "simulated",
   "tools": ["get_job", "list_sources", "search_jobs"],
-  "recent": ["elixir-remoto", "fullstack-ja-enviada", "dotnet-curitiba"],
+  "recent": [
+    "elixir-remoto",
+    "fullstack-ja-enviada",
+    "dotnet-curitiba"
+  ],
   "undated": ["produto-sem-data"],
   "blocked_by_guard": 2
 }

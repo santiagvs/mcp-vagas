@@ -35,7 +35,8 @@ Cada POST tem conexão de até 2 s, prazo de até 4 s e corpo limitado a 256 KiB
 Os campos textuais usados e a descrição passam pelo `posting_guard.py` **antes da triagem**. O cache retém metadados e sinais de triagem, não a descrição ou trechos de requisitos. `get_job` é apenas local. Só são aceitos links HTTPS com formato `https://{subdomínio}.gupy.io/jobs/{id}` e ID consistente; parâmetros e fragmentos são descartados. A forma real dos links ou dos valores de modalidade ainda precisa ser confirmada pelo piloto do adaptador, sem ampliar a regra por tentativa e erro. Nenhuma vaga vira `recent` sem data de publicação confirmada; as compatíveis sem data entram em `undated` ou `ambitious`, as de geografia incerta em `location_review`. A disponibilidade fica `unconfirmed`.
 
 ```sh
-mix test test/gupy_catalog_test.exs test/gupy_test.exs test/stdio_test.exs
+mix test test/gupy_catalog_test.exs \
+  test/gupy_test.exs test/stdio_test.exs
 python3 -B test/support/stdio_probe.py --offline-gupy
 ```
 
@@ -52,9 +53,12 @@ A correção passou com a rede bloqueada, inclusive no caminho de produção do 
 Executar **uma vez**, com o projeto compilado. O arquivo de evidência deve ser novo; seu diretório deve permanecer acessível no host após o término. Se houver sandbox, monte apenas esse diretório como gravável para a evidência e mantenha o diretório compartilhado de pausas. Não use uma montagem temporária que desapareça com o processo.
 
 ```sh
-pilot_dir="$(mktemp -d "${XDG_STATE_HOME:-$HOME/.local/state}/vagas-pilot.XXXXXX")"
-VAGAS_POSTING_GUARD=/caminho/para/tools/posting_guard.py \
-  python3 -B test/support/stdio_probe.py --gupy-pilot \
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}"
+pilot_dir="$(mktemp -d "$state_dir/vagas-pilot.XXXXXX")"
+guard=/caminho/para/tools/posting_guard.py
+VAGAS_POSTING_GUARD="$guard" \
+  python3 -B test/support/stdio_probe.py \
+  --gupy-pilot \
   --evidence-file "$pilot_dir/evidence.jsonl"
 ```
 
