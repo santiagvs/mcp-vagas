@@ -4,6 +4,8 @@ Nenhuma fonte real está habilitada na configuração padrão. Uma API pública 
 
 Veja também a [pesquisa de empresas internacionais](fontes-internacionais.md): lote proposto, fontes em revisão e sites para consulta manual.
 
+O [registro de GeekHunter e outros boards](boards-em-avaliacao.md) separa consulta manual de candidatas com API pública ainda em revisão.
+
 | Fonte | Situação e acesso | Datas, status e limites |
 | --- | --- | --- |
 | [Greenhouse Job Board API](https://developers.greenhouse.io/job-board.html#jobs) | VTEX, EBANX, C6 Bank, Inter, Arco Educação e XP Inc. ativos no `ai-job-search`, via `GET` público documentado. QuintoAndar e Wikimedia continuam candidatas. Sem pesquisa global, áreas internas, formulários ou submissão. | O detalhe pode trazer `first_published`, descrição e prazo. `updated_at` é edição. O board demonstra listagem na hora da consulta; ausência não prova fechamento. |
