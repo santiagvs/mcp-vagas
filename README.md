@@ -6,10 +6,10 @@ Servidor local para buscar e triar vagas. Não se conecta ao LinkedIn nem faz ca
 
 ## O que você poderá fazer
 
-- Buscar vagas de Software Engineer, Backend (inclusive .NET), Product Engineer e Full Stack, com prioridade para remoto elegível a partir do Brasil. Em Curitiba, o relatório destacará as condições de vagas híbridas e presenciais para você avaliar.
-- Ver vagas publicadas nos últimos sete dias em uma lista separada das vagas sem data verificável. Cada resultado terá fonte, link, modalidade e status da última checagem.
+- Buscar Software Engineer, Backend (inclusive .NET), Product Engineer e Full Stack sem filtro de setor. Na revisão das vagas, contratação direta em produto, aderência técnica e modalidade pesam mais que o setor.
+- Na lista principal, ver remotas com evidência de contratação a partir do Brasil e híbridas/presenciais em Curitiba, separadas em `recent` e `undated`. `ambitious` separa sênior e Founding; `location_review` reúne geografia incerta, conflito entre cabeçalho e corpo e sinais de frequência obrigatória que impedem tratar a vaga como remota. Cada resultado mantém data, fonte, link e status da checagem.
 - Na CLI local, cruzar resultados com seu perfil e histórico, eliminar candidaturas já registradas e ver evidências e lacunas. O relatório separará requisitos obrigatórios de diferenciais.
-- Ler a descrição completa quando a fonte permitir. O MCP não entregará ao modelo dados do perfil, histórico ou resultados personalizados no modo padrão.
+- Abrir a descrição completa no link oficial. No modo real, `get_job` só lê o cache e devolve metadados, requisitos triados e o link, com `description: null`. Apenas a simulação devolve uma descrição fictícia. O MCP não inclui perfil, histórico nem resultados personalizados.
 
 ## Preparar e testar
 
@@ -47,7 +47,7 @@ elixir --erl -noinput -S mix run --no-compile -e 'VagasMcp.Server.serve()'
 
 O cliente descobre o servidor com `server/discover`, lê os esquemas em `tools/list` e usa `tools/call` para invocar `list_sources`, `search_jobs` ou `get_job`. Para testar uma busca de backend, envie `{"role":"backend","limit":5}` como argumentos de `search_jobs`. Use um ID retornado para pedir os detalhes em `get_job`. Rode `test/support/stdio_probe.py` para testar a sequência sem digitar mensagens JSON-RPC.
 
-Para buscar contratações iniciais nos boards configurados, passe `{"founding_only":true}` a `search_jobs`. Para encontrar equipes antes de anunciarem a primeira vaga, veja o [guia de Founding Engineer](docs/founding-engineer.md).
+Para buscar contratações iniciais nos boards configurados, passe `{"founding_only":true}` a `search_jobs` e consulte `ambitious` e `location_review`. `LATAM`, `global` e `remote-first` sozinhos não confirmam elegibilidade. Quando há conflito, `location_issue` e `location_claims` explicam a divergência sem devolver o texto da descrição. O `limit` vale para as quatro listas juntas, na ordem `recent`, `undated`, `ambitious`, `location_review`. Para encontrar equipes antes da primeira vaga, veja o [guia de Founding Engineer](docs/founding-engineer.md).
 
 ### Compatibilidade com agentes
 
@@ -96,15 +96,21 @@ Use `list_sources` para conferir a configuração sem consultar as fontes. `sear
 
 Para ampliar a janela de publicação de sete dias, passe `{"role":"backend","window_days":14}` ou `{"window_days":30}`. Isso muda a triagem do mesmo cache, não o volume de requisições. Vagas sem data verificável continuam separadas em `undated`.
 
-Em buscas reais, `coverage_partial` sinaliza boards indisponíveis ou leitura incompleta. Em `sources`, `status: "listed"` com `rows_received: 0` é uma listagem vazia; `timeout`, `size_limit`, `refresh_budget` e `http_error` (com `http_status` quando disponível) não significam que o board esteja vazio. `next_refresh_at` indica quando **uma próxima busca poderá atualizar** o provedor: não há atualização agendada nem retentativa automática. `rows_examined`, `unexamined_rows`, `excluded_in_adapter` e `excluded_in_triage` mostram onde cada board perdeu cobertura ou resultados.
+Em buscas reais, `coverage_partial` sinaliza boards indisponíveis ou leitura incompleta; `truncated` indica apenas o limite de resultados. `status: "listed"` com `rows_received: 0` é lista vazia. Timeout HTTP, prazo esgotado, `429` e pausa não são lista vazia. `requests_this_call` distingue tentativas de listagem/detalhe iniciadas e finalizadas localmente; zero ao ler cache. Veja [prazos, observabilidade e pausas](docs/arquitetura.md#prazo-e-diagnóstico-da-busca).
 
-Em cada atualização do cache, o cargo pedido orienta a seleção de candidatos e os até cinco detalhes do Greenhouse. `detail_priority_role` informa qual filtro orientou essa escolha; trocar o filtro sobre o mesmo cache não abre uma cota nova. Em buscas de backend, `backend_evidence` distingue evidência no título (`title`) de responsabilidades descritas no anúncio (`description`). Cargos genéricos sem descrição que permita a checagem não entram como backend confirmado; aparecem na contagem `role_unverified`.
+O Greenhouse alterna a leitura entre boards e protege tempo para consultar detalhes sem ultrapassar os cinco GETs de detalhe. Se a reserva cortar uma listagem ou parte da varredura, o diagnóstico informa `detail_time_reserved`.
 
-O modo real usa `/usr/bin/curl` e `/usr/bin/python3` fornecidos pelo sistema. O comando do MCP não instala nada. Remova as variáveis `VAGAS_*` da entrada local e recarregue o OpenCode para voltar à simulação. Não reinicie o servidor para forçar nova consulta durante uma pausa da fonte.
+Em cada atualização do cache, o cargo pedido orienta a seleção de candidatos. No Greenhouse, `founding_only` também muda a seleção dos até cinco detalhes: títulos explícitos vêm primeiro, com uma vaga adjacente reservada para procurar evidência na descrição. `cache_intent` mostra o cargo e o filtro pedidos na busca que iniciou a atualização do provedor; `details_partial` indica detalhe não solicitado ou incompleto, não ausência de vagas. Trocar `role`, `founding_only` ou `window_days` sobre o mesmo cache não abre nova cota. Em buscas de backend, `backend_evidence` distingue evidência no título (`title`) de responsabilidades no anúncio (`description`); títulos adjacentes sem descrição que permita a checagem entram na contagem `role_unverified`, não como backend confirmado.
+
+O modo real usa `/usr/bin/curl`, `/usr/bin/python3` e `/usr/bin/flock` fornecidos pelo sistema. O comando do MCP não instala nada. Pausas sobrevivem ao encerramento do processo; se um pedido ficar em aberto, o provedor fica bloqueado até revisão. Remova as variáveis `VAGAS_*` da entrada local e recarregue o OpenCode para voltar à simulação. Não reinicie o servidor para forçar nova consulta durante uma pausa. No WSL, os executáveis do `asdf` precisam estar no `PATH` do processo que inicia o MCP.
 
 QuintoAndar, Wikimedia e Canals não fazem parte do lote ativo. `search_jobs` informa os status dos boards consultados e as contagens de exclusões na triagem; `history_checked` continua `false` no MCP. O teste real separado (`--targeted`) não roda por padrão.
 
 A [pesquisa internacional](docs/fontes-internacionais.md) tem um lote separado (`--international`), testado em uma busca isolada e ainda desligado no OpenCode.
+
+O [modo separado para a Gupy](docs/gupy.md) está desligado por padrão. O adaptador foi testado com respostas simuladas (`python3 -B test/support/stdio_probe.py --offline-gupy`); o próximo piloto real exige aprovação separada.
+
+Os lotes candidatos de [Brasil](docs/fontes.md#lote-candidato-brasil) e [internacional](docs/fontes-internacionais.md#lote-internacional-candidato) não foram consultados nem ativados. O roteiro avalia vagas únicas e aderentes com localização verificável, não o volume de anúncios.
 
 Se o perfil, as preferências, o histórico ou o guard canônico estiverem em outro checkout, basta indicar o caminho. Mantenha esses arquivos fora do contexto do modelo e não cole seu conteúdo em prompts ou logs.
 

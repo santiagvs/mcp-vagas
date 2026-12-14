@@ -9,6 +9,8 @@ defmodule VagasMcp.Roles do
 
   def backend_title?(title), do: Regex.match?(@backend_title, title)
 
+  def evidence(%{triage_evidence: %{backend: evidence}}, "backend"), do: evidence
+
   def evidence(posting, role) do
     case {role, title_priority(posting, role)} do
       {_, 0} -> "title"

@@ -44,47 +44,106 @@ defmodule VagasMcp.Sources.Batch do
 
   # Each callback guards the textual fields before it classifies the row.
   # The candidate cap applies after classification, not to raw rows.
-  def scan(rows, classify, rank, allowance \\ @scan_limit) do
-    selected = Enum.take(rows, allowance)
+  def scan(rows, classify, rank, allowance \\ @scan_limit, reorder \\ &Function.identity/1) do
+    [{nil, candidates, counts}] = scan_fair([{nil, rows, allowance, classify}], rank, reorder)
+    {candidates, counts}
+  end
 
-    {candidates, examined, excluded, exhausted?} =
-      Enum.reduce_while(selected, {[], 0, %{}, false}, fn row, {items, n, excluded, false} ->
-        case classify.(row) do
-          {:ok, item} ->
-            {:cont, {[item | items], n + 1, excluded, false}}
+  # One guarded row per board per round. A shared deadline stops all scans
+  # without marking rows that never passed the guard as examined.
+  def scan_fair(boards, rank, reorder) do
+    pending =
+      Enum.map(boards, fn {key, rows, allowance, classify} ->
+        selected = Enum.take(rows, allowance)
 
-          {:error, :refresh_budget} ->
-            {:halt, {items, n, excluded, true}}
-
-          {:skip, reason} ->
-            {:cont, {items, n + 1, count(excluded, reason), false}}
-
-          {:error, :invalid_fields} ->
-            {:cont, {items, n + 1, count(excluded, "invalid_fields"), false}}
-
-          {:error, _} ->
-            {:cont, {items, n + 1, count(excluded, "blocked_by_guard"), false}}
-        end
+        %{
+          key: key,
+          pending: selected,
+          selected: length(selected),
+          total: length(rows),
+          allowance: allowance,
+          classify: classify,
+          examined: 0,
+          candidates: [],
+          excluded: %{},
+          invalid_reasons: %{}
+        }
       end)
 
+    {scans, stop} = scan_rounds(pending, [])
+    Enum.map(scans, &finish_scan(&1, stop, rank, reorder))
+  end
+
+  defp scan_rounds([], []), do: {[], nil}
+  defp scan_rounds([], next), do: scan_rounds(Enum.reverse(next), [])
+
+  defp scan_rounds([%{pending: []} = scan | rest], next) do
+    {scans, stop} = scan_rounds(rest, next)
+    {[scan | scans], stop}
+  end
+
+  defp scan_rounds([%{pending: [row | remaining]} = scan | rest], next) do
+    case scan.classify.(row) do
+      {:error, reason} when reason in [:refresh_budget, :detail_time_reserved] ->
+        {Enum.reverse(next, [scan | rest]), reason}
+
+      outcome ->
+        updated = %{observe(scan, outcome) | pending: remaining, examined: scan.examined + 1}
+        scan_rounds(rest, [updated | next])
+    end
+  end
+
+  defp observe(scan, {:ok, item}), do: %{scan | candidates: [item | scan.candidates]}
+  defp observe(scan, {:skip, reason}), do: exclude(scan, reason)
+
+  # Reasons are fixed adapter labels; count a rejected row only once overall.
+  defp observe(scan, {:error, {:invalid_fields, reasons}}) do
+    counts =
+      reasons
+      |> Enum.uniq()
+      |> Enum.reduce(scan.invalid_reasons, fn reason, acc ->
+        count(acc, Atom.to_string(reason))
+      end)
+
+    %{exclude(scan, "invalid_fields") | invalid_reasons: counts}
+  end
+
+  defp observe(scan, {:error, :invalid_fields}), do: exclude(scan, "invalid_fields")
+  defp observe(scan, {:error, _}), do: exclude(scan, "blocked_by_guard")
+
+  defp exclude(scan, reason), do: %{scan | excluded: count(scan.excluded, reason)}
+
+  defp finish_scan(scan, stop, rank, reorder) do
+    stop = if scan.pending != [], do: stop
+
     candidates_selected =
-      candidates |> Enum.reverse() |> Enum.sort_by(rank) |> Enum.take(@candidate_limit)
+      scan.candidates
+      |> Enum.reverse()
+      |> Enum.sort_by(rank)
+      |> reorder.()
+      |> Enum.take(@candidate_limit)
 
-    capped? = length(rows) > length(selected)
-    candidates_limited? = length(candidates) > length(candidates_selected)
+    omitted = length(scan.candidates) - length(candidates_selected)
 
-    {candidates_selected,
-     %{
-       "scan_allowance" => allowance,
-       "rows_selected" => length(selected),
-       "rows_examined" => examined,
-       "unexamined_rows" => length(rows) - examined,
-       "candidates" => length(candidates),
-       "candidates_omitted" => length(candidates) - length(candidates_selected),
-       "excluded_in_adapter" => excluded,
-       "scan_limited" => capped? or exhausted? or candidates_limited?,
-       "refresh_budget_exhausted" => exhausted?
-     }}
+    counts = %{
+      "scan_allowance" => scan.allowance,
+      "rows_selected" => scan.selected,
+      "rows_examined" => scan.examined,
+      "unexamined_rows" => scan.total - scan.examined,
+      "candidates" => length(scan.candidates),
+      "candidates_omitted" => omitted,
+      "excluded_in_adapter" => scan.excluded,
+      "scan_limited" => scan.total > scan.selected or stop != nil or omitted > 0,
+      "scan_stop_reason" => stop && error_label(stop),
+      "refresh_budget_exhausted" => stop == :refresh_budget
+    }
+
+    counts =
+      if map_size(scan.invalid_reasons) > 0,
+        do: Map.put(counts, "invalid_fields_by_reason", scan.invalid_reasons),
+        else: counts
+
+    {scan.key, candidates_selected, counts}
   end
 
   def count(counts, key), do: Map.update(counts, key, 1, &(&1 + 1))
@@ -104,7 +163,11 @@ defmodule VagasMcp.Sources.Batch do
 
   def report_error(state, provider, board, company, reason, now) do
     code = http_status(reason)
-    state = %{state | scan_limited: state.scan_limited or reason == :refresh_budget}
+
+    state = %{
+      state
+      | scan_limited: state.scan_limited or reason in [:refresh_budget, :detail_time_reserved]
+    }
 
     state
     |> stop(reason, now)
@@ -137,6 +200,8 @@ defmodule VagasMcp.Sources.Batch do
     %{state | stopped: true, cooldown: :disabled}
   end
 
+  def stop(state, :pause_state_unavailable, _), do: %{state | stopped: true, cooldown: :disabled}
+
   def stop(state, _, _), do: state
 
   def error_label({:rate_limited, _}), do: "rate_limited"
@@ -145,11 +210,16 @@ defmodule VagasMcp.Sources.Batch do
   def error_label(410), do: "gone"
   def error_label(code) when code in 100..599, do: "http_error"
   def error_label(:refresh_budget), do: "refresh_budget"
+  def error_label(:detail_time_reserved), do: "detail_time_reserved"
+  def error_label(:pause_state_unavailable), do: "pause_state_unavailable"
   def error_label(:timeout), do: "timeout"
   def error_label(:size_limit), do: "size_limit"
   def error_label(:invalid_response), do: "invalid_response"
   def error_label(:network_error), do: "network_error"
   def error_label(:helper_unavailable), do: "helper_unavailable"
+  def error_label(:rpc_error), do: "rpc_error"
+  def error_label(:tool_error), do: "tool_error"
+  def error_label(:unsupported_session), do: "unsupported_session"
   def error_label(_), do: "unavailable"
 
   defp http_status({:rate_limited, _}), do: 429

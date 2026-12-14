@@ -14,7 +14,8 @@ defmodule VagasMcp.Boards do
       "xpinc" => "XP Inc.",
       "arcoeducacao" => "Arco Educação / Arcotech",
       "canonical" => "Canonical",
-      "sezzle" => "Sezzle"
+      "sezzle" => "Sezzle",
+      "stone" => "Stone"
     },
     ashby: %{
       "canals" => "Canals",
@@ -24,7 +25,9 @@ defmodule VagasMcp.Boards do
       "infisical" => "Infisical",
       "reacher" => "Reacher",
       "savvy" => "Savvy Wealth",
-      "supabase" => "Supabase"
+      "supabase" => "Supabase",
+      "careers.mural" => "Mural",
+      "sardine" => "Sardine"
     }
   }
 

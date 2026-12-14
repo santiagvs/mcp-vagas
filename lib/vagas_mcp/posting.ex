@@ -11,6 +11,9 @@ defmodule VagasMcp.Posting do
                 :checked_at,
                 :status_evidence,
                 :description,
+                :triage_evidence,
+                :location_issue,
+                :location_claims,
                 region: :unknown,
                 status: :unconfirmed,
                 required: [],
@@ -19,7 +22,29 @@ defmodule VagasMcp.Posting do
               ]
 
   def identity(posting), do: {posting.source, posting.source_id}
+  def founding_signal(%{triage_evidence: %{founding: signal}}), do: signal
   def founding_signal(posting), do: Founding.signal(posting.title, posting.description)
+
+  def description_checked?(posting),
+    do: is_binary(posting.description) or is_map(posting.triage_evidence)
+
+  def ambitious?(posting) do
+    not is_nil(founding_signal(posting)) or
+      Regex.match?(
+        ~r/\b(?:senior|s[eê]nior|sr\.?|staff|principal|lead|especialista)\b/iu,
+        posting.title
+      )
+  end
+
+  def location_issue(%{location_issue: issue}) when not is_nil(issue), do: issue
+
+  def location_issue(%{modality: :remote, region: :eligible, description: nil, source: source})
+      when source in ["greenhouse", "ashby"],
+      do: :detail_unchecked
+
+  def location_issue(%{modality: :remote, region: :unknown}), do: :remote_region_unverified
+  def location_issue(%{modality: :unknown, region: :unknown}), do: :modality_unverified
+  def location_issue(_), do: nil
 
   def public(posting) do
     %{
@@ -31,7 +56,13 @@ defmodule VagasMcp.Posting do
       "role" => label(posting.role),
       "backend_evidence" => Roles.evidence(posting, "backend"),
       "founding_signal" => label(founding_signal(posting)),
-      "brazil_eligibility" => label(posting.region),
+      "brazil_eligibility" =>
+        if(location_issue(posting) && posting.region == :eligible,
+          do: "unknown",
+          else: label(posting.region)
+        ),
+      "location_issue" => label(location_issue(posting)),
+      "location_claims" => posting.location_claims,
       "source" => posting.source,
       "url" => posting.url,
       "publication" => %{
@@ -46,9 +77,12 @@ defmodule VagasMcp.Posting do
     }
   end
 
-  def detail(posting) do
+  def detail(posting, options \\ []) do
     public(posting)
-    |> Map.put("description", posting.description)
+    |> Map.put(
+      "description",
+      if(Keyword.get(options, :include_description, true), do: posting.description)
+    )
     |> Map.put("requirements", %{
       "required" => Enum.map(posting.required, &elem(&1, 1)),
       "preferred" => Enum.map(posting.preferred, &elem(&1, 1)),

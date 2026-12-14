@@ -51,6 +51,11 @@ defmodule VagasMcp.Fixtures do
         """,
         required: [dotnet: "Experiência com .NET"]
       ),
+      posting("produto-latam-a-verificar", "Product Engineer", :product_engineer,
+        location: "Remote LATAM",
+        region: :unknown
+      ),
+      posting("backend-senior", "Senior Backend Engineer", :backend),
       posting("restrita-outro-pais", "Software Engineer", :software_engineer,
         location: "Remoto apenas nos EUA",
         region: :excluded

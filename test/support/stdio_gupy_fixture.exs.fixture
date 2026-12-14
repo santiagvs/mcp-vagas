@@ -1,0 +1,62 @@
+defmodule VagasMcp.StdioGupyFixtureGuard do
+  def available?(_), do: true
+  def clean(_, _, text), do: {:ok, text}
+end
+
+alias VagasMcp.{Live, Server, StdioGupyFixtureGuard}
+alias VagasMcp.Sources.{Gupy, GupyHTTP}
+
+post = fn
+  :initialize, %{"id" => 1} ->
+    {:ok, %{"protocolVersion" => GupyHTTP.protocol(), "capabilities" => %{"tools" => %{}}}}
+
+  :initialized, %{"method" => "notifications/initialized"} ->
+    {:ok, :accepted}
+
+  :listing, %{"params" => %{"name" => "search_jobs", "arguments" => %{"limit" => 3}}} ->
+    result = %{
+      "data" => %{
+        "pagination" => %{"total" => 2, "offset" => 0, "limit" => 3},
+        "data" => [
+          %{
+            "id" => 42,
+            "name" => "Backend Engineer",
+            "careerPageName" => "Empresa fictícia",
+            "jobUrl" => "https://empresa-ficticia.gupy.io/jobs/42",
+            "city" => "Curitiba",
+            "country" => "BR",
+            "workplaceType" => "Hybrid",
+            "description" => "Descrição sintética da prova Gupy.",
+            "applicationDeadline" => "2026-12-21"
+          },
+          %{
+            "id" => 43,
+            "name" => "Backend Engineer",
+            "jobUrl" => "https://empresa-ficticia.gupy.io/jobs/44?dado=nao-registre",
+            "description" => "Descrição sintética rejeitada por metadados."
+          }
+        ]
+      }
+    }
+
+    rpc = %{
+      "jsonrpc" => "2.0",
+      "id" => 2,
+      "result" => %{"content" => [%{"type" => "text", "text" => JSON.encode!(result)}]}
+    }
+
+    output = "data: " <> JSON.encode!(rpc) <> "\n\n\n--vagas-gupy-response--\n200\n\ntext/event-stream\n"
+    GupyHTTP.classify({:ok, 0, output}, :listing)
+end
+
+config = {:ok, %{gupy: [Gupy.board()]}, System.fetch_env!("VAGAS_POSTING_GUARD")}
+
+{:ok, _} =
+  GenServer.start_link(
+    Live,
+    {config, fn _ -> raise "no board GETs" end, StdioGupyFixtureGuard, fn -> ~U[2026-12-14 12:00:00Z] end,
+     gupy_post: post, log_requests: true},
+    name: Live
+  )
+
+Snodo.Transport.Stdio.serve(Server.runtime(), request_timeout: 2_000)

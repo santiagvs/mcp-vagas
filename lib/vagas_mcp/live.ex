@@ -1,29 +1,36 @@
 defmodule VagasMcp.Live do
   @moduledoc false
   use GenServer
-  alias VagasMcp.{Boards, HTTPS, Posting, PostingGuard, Triage}
-  alias VagasMcp.Sources.{Ashby, Batch, Greenhouse}
+  alias VagasMcp.{Boards, HTTPS, Posting, PostingGuard, RefreshRun, SourcePause, Triage}
+  alias VagasMcp.Sources.{Ashby, Batch, Greenhouse, Gupy, GupyHTTP}
 
-  @providers [greenhouse: Greenhouse, ashby: Ashby]
+  @providers [greenhouse: Greenhouse, ashby: Ashby, gupy: Gupy]
   @ttl 3_600
-  @refresh_budget 47_000
+  @refresh_budget 23_000
+  @refresh_grace 1_000
+  @call_timeout 27_000
 
-  def enabled?, do: System.get_env("VAGAS_SOURCE") in ["greenhouse", "boards"]
+  def enabled?, do: System.get_env("VAGAS_SOURCE") in ["greenhouse", "boards", "gupy"]
 
   def start_link,
     do:
       GenServer.start_link(
         __MODULE__,
-        {config(), &HTTPS.get/1, PostingGuard, &DateTime.utc_now/0},
+        {config(), &HTTPS.get/1, PostingGuard, &DateTime.utc_now/0,
+         pause_dir: SourcePause.directory(), log_requests: true},
         name: __MODULE__
       )
 
   def search(arguments, server \\ __MODULE__) do
-    with {:ok, snapshots, now} <- GenServer.call(server, {:snapshot, arguments["role"]}, 55_000) do
+    options = Triage.tool_options(arguments)
+    intent = Keyword.take(options, [:role, :founding_only])
+
+    with {:ok, snapshots, now} <-
+           GenServer.call(server, {:snapshot, intent, deadline()}, @call_timeout) do
       result =
         snapshots
         |> Enum.flat_map(& &1.postings)
-        |> Triage.search(now, fn _ -> :ok end, Triage.tool_options(arguments))
+        |> Triage.search(now, fn _ -> :ok end, options)
 
       sources = Enum.flat_map(snapshots, & &1.sources) |> annotate_sources(result)
 
@@ -42,6 +49,7 @@ defmodule VagasMcp.Live do
           "blocked_by_guard" => sum(snapshots, :blocked),
           "diagnostics" => %{
             "details_requested" => sum(snapshots, :details_requested),
+            "requests_attempted_this_call" => attempts(sources),
             "invalid_fields" => sum(snapshots, :invalid),
             "excluded_in_adapters" => sum(snapshots, :out_of_scope),
             "excluded_in_triage" => result.excluded,
@@ -55,30 +63,36 @@ defmodule VagasMcp.Live do
 
   defp annotate_sources(sources, result) do
     Enum.map(sources, fn %{"id" => provider, "board" => board} = source ->
-      Map.put(
-        source,
+      source
+      |> Map.put(
         "excluded_in_triage",
         Map.get(result.excluded_by_board, {provider, board}, %{})
       )
+      |> Map.put("details_partial", details_partial?(source))
     end)
   end
 
   defp partial?(source) do
     source["status"] != "listed" or source["scan_limited"] == true or
-      Map.get(source, "details_not_requested", 0) > 0 or
+      source["refresh_incomplete"] != nil or
+      details_partial?(source)
+  end
+
+  defp details_partial?(source) do
+    Map.get(source, "details_not_requested", 0) > 0 or
+      Map.get(source, "candidates_not_enriched", 0) > 0 or
       Enum.any?(
         Map.keys(Map.get(source, "detail_outcomes", %{})),
         &(&1 not in ["checked", "gone", "blocked_by_guard"])
       )
   end
 
-  def job(id) do
-    with %Posting{} = posting <- GenServer.call(__MODULE__, {:job, id}, 55_000) do
+  def job(id, server \\ __MODULE__) do
+    with %Posting{} = posting <- GenServer.call(server, {:job, id}, @call_timeout) do
       detail =
         posting
-        |> Posting.detail()
+        |> Posting.detail(include_description: false)
         |> Map.put("mode", "live")
-        |> Map.put("description", nil)
         |> Map.put("description_note", "Consulte o anúncio completo no link da fonte.")
 
       {:ok, detail}
@@ -91,6 +105,7 @@ defmodule VagasMcp.Live do
     case config() do
       {:ok, boards, path} ->
         available = PostingGuard.available?(path)
+        gupy? = Map.has_key?(boards, :gupy)
 
         %{
           "mode" => "live",
@@ -103,16 +118,22 @@ defmodule VagasMcp.Live do
                 "id" => Atom.to_string(provider),
                 "company" => company,
                 "board" => board,
-                "host" => Boards.host(provider)
+                "host" => if(provider == :gupy, do: GupyHTTP.host(), else: Boards.host(provider))
               }
             end,
-          "coverage" => "Boards selecionados; cache de uma hora por fonte.",
-          "rows_examined_per_board_base" => Batch.scan_limit(),
-          "rows_examined_per_board_limit" => %{
-            "greenhouse" => Batch.scan_limit() * 2,
-            "ashby" => Batch.scan_limit()
-          },
-          "candidates_per_board_limit" => Batch.candidate_limit(),
+          "coverage" =>
+            if(gupy?,
+              do: "Gupy piloto isolado: até três resultados por busca; cache de uma hora.",
+              else: "Boards selecionados; cache de uma hora por fonte."
+            ),
+          "rows_examined_per_board_base" => if(gupy?, do: Gupy.limit(), else: Batch.scan_limit()),
+          "rows_examined_per_board_limit" =>
+            if(gupy?,
+              do: %{"gupy" => Gupy.limit()},
+              else: %{"greenhouse" => Batch.scan_limit() * 2, "ashby" => Batch.scan_limit()}
+            ),
+          "candidates_per_board_limit" =>
+            if(gupy?, do: Gupy.limit(), else: Batch.candidate_limit()),
           "history_checked" => false
         }
 
@@ -127,20 +148,37 @@ defmodule VagasMcp.Live do
   end
 
   @impl true
-  def init({config, get, guard, clock}) do
-    {:ok, %{config: config, get: get, guard: guard, clock: clock, providers: %{}}}
+  def init({config, get, guard, clock}), do: init({config, get, guard, clock, []})
+
+  def init({config, get, guard, clock, opts}) do
+    {:ok,
+     %{
+       config: config,
+       get: get,
+       gupy_post: Keyword.get(opts, :gupy_post, &GupyHTTP.post/2),
+       guard: guard,
+       clock: clock,
+       providers: %{},
+       pause_dir: opts[:pause_dir],
+       log_requests: Keyword.get(opts, :log_requests, false),
+       budget: Keyword.get(opts, :budget, @refresh_budget),
+       grace: Keyword.get(opts, :grace, @refresh_grace),
+       get_reserve: Keyword.get(opts, :get_reserve, 4_750),
+       guard_reserve: Keyword.get(opts, :guard_reserve, 500)
+     }}
   end
 
   @impl true
-  def handle_call(:snapshot, from, state), do: handle_call({:snapshot, nil}, from, state)
+  def handle_call(:snapshot, from, state),
+    do: handle_call({:snapshot, [], deadline()}, from, state)
 
-  def handle_call({:snapshot, role}, _from, state) do
+  def handle_call({:snapshot, intent, deadline}, {caller, _}, state) do
     now = state.clock.()
 
     case state.config do
       {:ok, boards, path} ->
         if state.guard.available?(path) do
-          {snapshots, providers} = refresh(state, now, boards, path, role)
+          {snapshots, providers} = refresh(state, now, boards, path, intent, deadline, caller)
           {:reply, {:ok, snapshots, now}, %{state | providers: providers}}
         else
           providers =
@@ -163,7 +201,7 @@ defmodule VagasMcp.Live do
            %Posting{} = posting <- find_job(state.providers, id, now),
            result <-
              Triage.search([posting], now, fn _ -> :ok end, window_days: Triage.max_window()),
-           [{visible, _keys}] <- result.recent ++ result.undated do
+           [{visible, _keys}] <- Triage.visible(result) do
         visible
       else
         _ -> nil
@@ -186,31 +224,50 @@ defmodule VagasMcp.Live do
     {:noreply, %{state | providers: providers}}
   end
 
-  defp refresh(state, now, boards, path, role) do
+  defp refresh(state, now, boards, path, intent, deadline, caller) do
     configured =
       for {provider, adapter} <- @providers,
           Map.has_key?(boards, provider),
           do: {provider, adapter}
 
     due = Enum.filter(configured, fn {provider, _} -> due?(state.providers[provider], now) end)
-    providers = refresh_due(due, state, now, boards, path, role)
+    run = RefreshRun.start()
 
-    snapshots =
-      Enum.map(configured, fn {provider, _} ->
-        entry = Map.fetch!(providers, provider)
+    try do
+      deadline = min(deadline, System.monotonic_time(:millisecond) + state.budget)
+      providers = refresh_due(due, state, now, boards, path, intent, deadline, caller, run)
+      {snapshots(configured, providers, boards, now, run), providers}
+    after
+      RefreshRun.stop(run)
+    end
+  end
 
-        snapshot =
-          cond do
-            fresh?(entry, now) -> entry.snapshot
-            entry.next == :disabled -> unavailable(provider, boards[provider], "access_denied")
-            true -> unavailable(provider, boards[provider], "paused")
-          end
+  defp snapshots(configured, providers, boards, now, run) do
+    Enum.map(configured, fn {provider, _} ->
+      entry = Map.fetch!(providers, provider)
 
-        next = next_refresh_at(entry.next)
-        %{snapshot | sources: Enum.map(snapshot.sources, &Map.put(&1, "next_refresh_at", next))}
-      end)
+      snapshot =
+        cond do
+          fresh?(entry, now) -> entry.snapshot
+          entry.next == :disabled -> unavailable(provider, boards[provider], entry.pause_reason)
+          true -> unavailable(provider, boards[provider], "paused")
+        end
 
-    {snapshots, providers}
+      next = next_refresh_at(entry.next)
+
+      sources =
+        Enum.map(snapshot.sources, fn source ->
+          Map.merge(source, %{
+            "next_refresh_at" => next,
+            "cache_intent" => entry.intent,
+            "refresh_incomplete" => Map.get(snapshot, :incomplete),
+            "pause_status" => Map.get(snapshot, :pause_status),
+            "requests_this_call" => RefreshRun.counts(run, provider, source["board"])
+          })
+        end)
+
+      %{snapshot | sources: sources}
+    end)
   end
 
   defp next_refresh_at(:disabled), do: nil
@@ -222,10 +279,9 @@ defmodule VagasMcp.Live do
     end
   end
 
-  defp refresh_due([], state, _, _, _, _), do: state.providers
+  defp refresh_due([], state, _, _, _, _, _, _, _), do: state.providers
 
-  defp refresh_due(due, state, now, boards, path, role) do
-    deadline = System.monotonic_time(:millisecond) + @refresh_budget
+  defp refresh_due(due, state, now, boards, path, intent, deadline, caller, run) do
     {:ok, supervisor} = Task.Supervisor.start_link()
 
     try do
@@ -233,45 +289,204 @@ defmodule VagasMcp.Live do
       |> Task.Supervisor.async_stream_nolink(
         due,
         fn {provider, adapter} ->
-          get = fn url ->
-            if time_left(deadline) >= 4_500, do: state.get.(url), else: {:error, :refresh_budget}
-          end
+          batch = Map.fetch!(boards, provider)
 
-          clean = fn mode, text ->
-            if time_left(deadline) >= 500,
-              do: state.guard.clean(path, mode, text),
-              else: {:error, :refresh_budget}
-          end
+          result =
+            try do
+              SourcePause.with_provider(state.pause_dir, provider, now, fn lease ->
+                request = source_request(provider, state, run, lease, deadline, caller)
 
-          {provider, adapter.load(Map.fetch!(boards, provider), now, get, clean, role)}
+                clean = fn mode, text ->
+                  if allowed_work?(deadline, state.guard_reserve, caller),
+                    do: state.guard.clean(path, mode, text),
+                    else: {:error, :refresh_budget}
+                end
+
+                checkpoint = &RefreshRun.checkpoint(run, provider, &1)
+
+                intent =
+                  intent
+                  |> Keyword.put(:checkpoint, checkpoint)
+                  |> reserve_greenhouse_time(
+                    provider,
+                    state,
+                    deadline,
+                    caller,
+                    batch,
+                    request,
+                    clean
+                  )
+
+                adapter.load(batch, now, request, clean, intent)
+              end)
+            catch
+              _, _ -> :failed
+            end
+
+          {provider, result}
         end,
         max_concurrency: 2,
-        timeout: @refresh_budget + 1_000,
+        timeout: max(1, time_left(deadline) + state.grace),
         on_timeout: :kill_task,
         zip_input_on_exit: true
       )
       |> Enum.reduce(state.providers, fn
-        {:ok, {provider, snapshot}}, acc ->
-          save(acc, provider, snapshot, state.clock.())
+        {:ok, {provider, {:ok, snapshot}}}, acc ->
+          save(acc, provider, snapshot, state.clock.(), intent)
 
-        {:exit, {{provider, _adapter}, _reason}}, acc ->
-          snapshot = unavailable(provider, boards[provider], "refresh_failed")
-          save(acc, provider, snapshot, state.clock.())
+        {:ok, {provider, {:paused, status, resume}}}, acc ->
+          snapshot = unavailable(provider, boards[provider], status)
+          next = pause_next(status, resume, state.clock.())
+          save(acc, provider, Map.put(snapshot, :next, next), state.clock.(), intent)
+
+        {:ok, {provider, :failed}}, acc ->
+          snapshot = partial(run, provider, boards[provider], "refresh_failed")
+          save(acc, provider, snapshot, state.clock.(), intent)
+
+        {:exit, {{provider, _adapter}, reason}}, acc ->
+          status = if reason == :timeout, do: "refresh_timeout", else: "refresh_failed"
+          snapshot = partial(run, provider, boards[provider], status)
+          save(acc, provider, snapshot, state.clock.(), intent)
       end)
     after
       Supervisor.stop(supervisor)
     end
   end
 
-  defp save(providers, provider, snapshot, now) do
+  defp reserve_greenhouse_time(intent, :greenhouse, state, deadline, caller, boards, get, clean) do
+    detail_slot = state.get_reserve + state.guard_reserve
+    first_round = state.guard_reserve * length(boards)
+
+    # After at least one nonempty listing, avoid beginning another listing
+    # unless there is still time for one guarded pass and one full detail.
+    listing = fn url ->
+      with :ok <- admission(deadline, caller, state.get_reserve, detail_slot + first_round),
+           do: get.(url)
+    end
+
+    metadata_guard = fn ->
+      slots = if time_left(deadline) >= first_round + 2 * detail_slot, do: 2, else: 1
+
+      fn mode, text ->
+        with :ok <- admission(deadline, caller, state.guard_reserve, slots * detail_slot),
+             do: clean.(mode, text)
+      end
+    end
+
+    Keyword.merge(intent, reserved_listing_get: listing, metadata_guard: metadata_guard)
+  end
+
+  defp reserve_greenhouse_time(intent, _, _, _, _, _, _, _), do: intent
+
+  defp admission(deadline, caller, work, held) do
+    cond do
+      not allowed_work?(deadline, work, caller) -> {:error, :refresh_budget}
+      time_left(deadline) < work + held -> {:error, :detail_time_reserved}
+      true -> :ok
+    end
+  end
+
+  defp source_request(:gupy, state, run, lease, deadline, caller) do
+    fn step, message ->
+      bounded_request(state, run, :gupy, lease, step, deadline, caller, fn ->
+        state.gupy_post.(step, message)
+      end)
+    end
+  end
+
+  defp source_request(provider, state, run, lease, deadline, caller) do
+    fn url ->
+      bounded_request(state, run, provider, lease, url, deadline, caller, fn ->
+        state.get.(url)
+      end)
+    end
+  end
+
+  defp bounded_request(state, run, provider, lease, label, deadline, caller, request) do
+    if allowed_work?(deadline, state.get_reserve, caller) do
+      tracked_request(state, run, provider, lease, label, deadline, caller, request)
+    else
+      {:error, :refresh_budget}
+    end
+  end
+
+  defp tracked_request(state, run, provider, lease, label, deadline, caller, request) do
+    with :ok <- SourcePause.before_get(lease) do
+      if lease, do: RefreshRun.lease(run, provider, "interrupted_request")
+
+      if allowed_work?(deadline, max(0, state.get_reserve - 250), caller) do
+        key = RefreshRun.attempt(run, provider, label, state.log_requests)
+        result = request.()
+        persisted = SourcePause.after_get(lease, result, state.clock.())
+        if persisted == :ok, do: RefreshRun.lease(run, provider, nil)
+        RefreshRun.outcome(run, key, result, state.log_requests)
+        settle(persisted, result)
+      else
+        result = {:error, :refresh_budget}
+        persisted = SourcePause.after_get(lease, result, state.clock.())
+        if persisted == :ok, do: RefreshRun.lease(run, provider, nil)
+        settle(persisted, result)
+      end
+    else
+      _ -> {:error, :pause_state_unavailable}
+    end
+  end
+
+  defp settle(:ok, result), do: result
+  defp settle(_, _), do: {:error, :pause_state_unavailable}
+
+  defp partial(run, provider, boards, status) do
+    snapshot = RefreshRun.partial(run, provider)
+    reported = Map.new(snapshot.sources, &{&1["board"], &1})
+
+    sources =
+      Enum.map(boards, fn {board, company} ->
+        Map.get(reported, board, %{
+          "id" => Atom.to_string(provider),
+          "board" => board,
+          "company" => company,
+          "status" => status
+        })
+      end)
+
+    snap = %{snapshot | sources: sources, scan_limited: true} |> Map.put(:incomplete, status)
+
+    if pause = RefreshRun.lease(run, provider) do
+      %{snap | stopped: true} |> Map.merge(%{next: :disabled, pause_status: pause})
+    else
+      snap
+    end
+  end
+
+  defp pause_next(_, %DateTime{} = resume, _), do: DateTime.to_unix(resume, :microsecond)
+
+  defp pause_next("refresh_in_progress", nil, now),
+    do: DateTime.to_unix(DateTime.add(now, 5), :microsecond)
+
+  defp pause_next(_, nil, _), do: :disabled
+
+  defp save(providers, provider, snapshot, now, intent) do
     next =
       if snapshot.cooldown == :disabled,
         do: :disabled,
         else: DateTime.to_unix(now, :microsecond) + snapshot.cooldown * 1_000_000
 
-    expires = DateTime.add(now, @ttl)
-    Process.send_after(self(), {:expire, provider, expires}, :timer.seconds(@ttl))
-    Map.put(providers, provider, %{snapshot: snapshot, expires: expires, next: next})
+    next = Map.get(snapshot, :next, next)
+
+    expire_in =
+      if Enum.any?(snapshot.sources, &(&1["status"] == "refresh_in_progress")), do: 5, else: @ttl
+
+    expires = DateTime.add(now, expire_in)
+    Process.send_after(self(), {:expire, provider, expires}, :timer.seconds(expire_in))
+    cache_intent = %{"role" => intent[:role], "founding_only" => intent[:founding_only] == true}
+
+    Map.put(providers, provider, %{
+      snapshot: snapshot,
+      expires: expires,
+      next: next,
+      intent: cache_intent,
+      pause_reason: Map.get(snapshot, :pause_status) || pause_reason(snapshot)
+    })
   end
 
   defp due?(nil, _), do: true
@@ -290,27 +505,62 @@ defmodule VagasMcp.Live do
   end
 
   defp unavailable(provider, boards, status) do
-    empty = %{Batch.empty() | stopped: status in ["access_denied", "paused"]}
+    empty = %{
+      Batch.empty()
+      | stopped:
+          status in [
+            "access_denied",
+            "paused",
+            "pause_state_unavailable",
+            "interrupted_request",
+            "refresh_in_progress"
+          ]
+    }
 
     Enum.reduce(Enum.reverse(boards), empty, fn {board, company}, batch ->
       Batch.report(batch, provider, board, company, status)
     end)
   end
 
+  defp pause_reason(snapshot) do
+    if Enum.any?(snapshot.sources, &(&1["status"] == "interrupted_request")),
+      do: "interrupted_request",
+      else:
+        if(Enum.any?(snapshot.sources, &(&1["status"] == "pause_state_unavailable")),
+          do: "pause_state_unavailable",
+          else: "access_denied"
+        )
+  end
+
+  defp attempts(sources) do
+    Enum.sum_by(sources, fn source ->
+      Enum.sum_by(source["requests_this_call"], fn {_kind, metrics} -> metrics["attempted"] end)
+    end)
+  end
+
+  defp allowed_work?(deadline, reserve, caller),
+    do: Process.alive?(caller) and time_left(deadline) >= reserve
+
+  defp deadline, do: System.monotonic_time(:millisecond) + @refresh_budget
   defp time_left(deadline), do: deadline - System.monotonic_time(:millisecond)
   defp sum(snapshots, key), do: Enum.sum_by(snapshots, &Map.fetch!(&1, key))
 
   defp config do
     mode = System.get_env("VAGAS_SOURCE")
     path = System.get_env("VAGAS_POSTING_GUARD")
-    ashby_selection = if mode == "boards", do: System.get_env("VAGAS_ASHBY_BOARDS")
 
-    with true <- is_binary(path),
-         {:ok, boards} <-
-           Boards.configured(System.get_env("VAGAS_GREENHOUSE_BOARDS"), ashby_selection) do
-      {:ok, boards, path}
+    if mode == "gupy" do
+      {:ok, %{gupy: [Gupy.board()]}, path}
     else
-      _ -> {:error, :invalid_config}
+      ashby_selection = if mode == "boards", do: System.get_env("VAGAS_ASHBY_BOARDS")
+
+      with true <- is_binary(path),
+           {:ok, boards} <-
+             Boards.configured(System.get_env("VAGAS_GREENHOUSE_BOARDS"), ashby_selection) do
+        {:ok, boards, path}
+      else
+        _ -> {:error, :invalid_config}
+      end
     end
   end
 end

@@ -54,7 +54,7 @@ defmodule VagasMcp.GreenhouseTest do
              result["recent"]
 
     assert [%{"id" => "gh-vtex-3", "availability" => %{"status" => "unconfirmed"}}, unknown] =
-             result["undated"]
+             result["location_review"]
 
     assert %{"id" => "gh-vtex-6", "modality" => "unknown"} = unknown
     assert hd(result["recent"])["url"] == "https://job-boards.greenhouse.io/vtex/jobs/1"
@@ -170,7 +170,7 @@ defmodule VagasMcp.GreenhouseTest do
     result = Triage.search(snapshot.postings, @now, fn _ -> :ok end) |> Triage.public(10)
 
     assert [%{"id" => "gh-ebanx-1", "modality" => "onsite", "role" => "software_engineer"}] =
-             result["recent"]
+             result["ambitious"]
   end
 
   test "missing guard does not access the network" do
@@ -239,7 +239,14 @@ defmodule VagasMcp.GreenhouseTest do
 
     for url <- [@base, empty, down, detail], do: assert_receive({:http, ^url})
 
-    assert {:ok, %{"window_days" => 14, "recent" => [%{"id" => "gh-vtex-45"}]}} =
+    assert {:ok,
+            %{
+              "window_days" => 14,
+              "recent" => [],
+              "location_review" => [
+                %{"id" => "gh-vtex-45", "location_issue" => "detail_unchecked"}
+              ]
+            }} =
              Live.search(%{"window_days" => 14}, pid)
 
     assert %{id: "gh-vtex-45"} = GenServer.call(pid, {:job, "gh-vtex-45"})
@@ -332,7 +339,9 @@ defmodule VagasMcp.GreenhouseTest do
     }
 
     detail = %{
-      (c6 <> "/151") => {:ok, %{"id" => 151, "first_published" => "2026-12-01T00:00:00Z"}},
+      (c6 <> "/151") =>
+        {:ok,
+         %{"id" => 151, "first_published" => "2026-12-01T00:00:00Z", "content" => "Build APIs."}},
       (@base <> "/1") => {:ok, %{"id" => 1}},
       (@base <> "/2") => {:ok, %{"id" => 2}},
       (@base <> "/3") => {:ok, %{"id" => 3, "first_published" => "2026-11-01T00:00:00Z"}},
@@ -363,17 +372,15 @@ defmodule VagasMcp.GreenhouseTest do
               "coverage_partial" => true,
               "sources" => sources,
               "recent" => recent,
-              "undated" => undated,
-              "diagnostics" => %{"details_requested" => 5}
+              "ambitious" => ambitious,
+              "location_review" => location_review,
+              "diagnostics" => %{"details_requested" => 5, "requests_attempted_this_call" => 13}
             }} =
              Live.search(args, pid)
 
-    assert [
-             %{"id" => "gh-vtex-4", "backend_evidence" => "description"},
-             %{"id" => "gh-c6bank-151", "backend_evidence" => "title"}
-           ] = recent
-
-    assert [%{"id" => "gh-vtex-1"}, %{"id" => "gh-vtex-2"}] = undated
+    assert [%{"id" => "gh-c6bank-151", "backend_evidence" => "title"}] = recent
+    assert [%{"id" => "gh-vtex-4", "backend_evidence" => "description"}] = ambitious
+    assert [%{"id" => "gh-vtex-1"}, %{"id" => "gh-vtex-2"}] = location_review
 
     by_board = Map.new(sources, &{&1["board"], &1})
     assert %{"rows_examined" => 167, "scan_allowance" => 167} = by_board["c6bank"]
@@ -397,7 +404,12 @@ defmodule VagasMcp.GreenhouseTest do
 
     for url <- Map.keys(responses), do: assert_receive({:request, ^url})
 
-    assert {:ok, %{"recent" => [], "sources" => later_sources}} =
+    assert {:ok,
+            %{
+              "recent" => [],
+              "sources" => later_sources,
+              "diagnostics" => %{"requests_attempted_this_call" => 0}
+            }} =
              Live.search(%{args | "role" => "product_engineer"}, pid)
 
     assert Enum.find(later_sources, &(&1["board"] == "vtex"))["detail_priority_role"] == "backend"
@@ -483,7 +495,7 @@ defmodule VagasMcp.GreenhouseTest do
         {:ok, %{"jobs" => [job(1, "Software Engineer", "Brasil")]}}
 
       @base <> "/1" ->
-        {:ok, %{"id" => 1, "content" => "We work remote-first and can live anywhere in Brazil."}}
+        {:ok, %{"id" => 1, "content" => "We work from home and can live anywhere in Brazil."}}
     end
 
     assert %{postings: [%{modality: :remote, region: :eligible}]} =
