@@ -2,9 +2,9 @@
 
 Pesquisa de 11/12/2026 para **Software Engineer, Backend/.NET, Product Engineer e Full Stack**, com prioridade para produto próprio, startups e empresas em crescimento. A lista reúne 30 empresas avaliadas por meio dos portais de carreira, anúncios oficiais e, quando pertinente, termos aplicáveis. Não inferimos tamanho atual a partir do número de vagas, nem tratamos anúncios indexados como vagas abertas ou publicadas nos últimos sete dias.
 
-## Primeiro lote proposto
+## Primeiro piloto internacional
 
-Os oito boards abaixo estão preparados na lista local do MCP, mas **não foram ativados nem chamados pelo MCP**. A prioridade é contratação direta e evidência geográfica por vaga. Canonical entra como referência de alcance global, não como empresa pequena.
+Os oito boards abaixo foram avaliados numa busca isolada pelo MCP e **não estão ativos no `ai-job-search`**. A prioridade é contratação direta e evidência geográfica por vaga. Canonical entra como referência de alcance global, não como empresa pequena.
 
 | Empresa | Produto | Board e evidência para o Brasil |
 | --- | --- | --- |
@@ -19,11 +19,13 @@ Os oito boards abaixo estão preparados na lista local do MCP, mas **não foram 
 
 A pesquisa leu separadamente a [documentação pública do Greenhouse](https://developers.greenhouse.io/job-board.html#jobs), a [do Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) e os documentos dos empregadores quando aplicáveis. Os [termos da Supabase](https://supabase.com/terms), da [Infisical](https://infisical.com/terms), da [Canals](https://www.canals.ai/terms-of-service) e da [Sezzle](https://legal.sezzle.com/user) descrevem o uso dos respectivos produtos; não são autorização de scraping nem de republicação. O teste proposto fica no `GET` público e documentado da API de carreira, nunca no produto, formulário ou site HTML. Se surgir restrição aplicável ao board, retire-o do lote.
 
-**Orçamento solicitado:** uma atualização isolada, com dois `GET` de listagem em `boards-api.greenhouse.io/v1/boards/{board}/jobs`, até cinco detalhes Greenhouse em `/jobs/{id}` e seis `GET` de listagem em `api.ashbyhq.com/posting-api/job-board/{board}`. **No máximo 13 requisições, sem retentativa automática.** Não consultar o lote atual na mesma execução. O limite é de até 30 registros por board e 47 s para a atualização; os resultados podem ser parciais. Aplicam-se as [pausas, o cache e o guard](fontes.md#expansão-proposta-greenhouse-e-ashby). Sem credenciais, perfil, histórico, persistência de anúncios pelo MCP ou envio do texto integral ao modelo. `get_job` usa o cache.
+**Orçamento aprovado para uma execução:** uma atualização isolada, com dois `GET` de listagem em `boards-api.greenhouse.io/v1/boards/{board}/jobs`, até cinco detalhes Greenhouse em `/jobs/{id}` e seis `GET` de listagem em `api.ashbyhq.com/posting-api/job-board/{board}`. **No máximo 13 requisições, sem retentativa automática.** Não consultar o lote atual na mesma execução. O piloto original examinava até 30 registros por board; para os limites locais atuais, veja a [arquitetura](arquitetura.md#adaptador-para-o-piloto-real). Aplicam-se as [pausas, o cache e o guard](fontes.md#expansão-proposta-greenhouse-e-ashby). Sem credenciais, perfil, histórico, persistência de anúncios pelo MCP ou envio do texto integral ao modelo. `get_job` usa o cache.
 
 Greenhouse: `first_published` quando verificável, e nunca `updated_at` como primeira publicação. Ashby: `publishedAt` é a **última publicação** e apenas `isListed: true` entra. A listagem oficial prova presença na hora da consulta, não o status futuro. Sem data verificável, mostrar separadamente. `LATAM`, `AMER` e `Global` são pistas, não confirmação individual para o Brasil.
 
-Após aprovação, com o projeto já compilado:
+**Resultado de 11/12/2026:** Sezzle (159 registros), Ascertain (6) e Infisical (10) retornaram listagens. A leitura do Sezzle foi parcial (30 registros selecionados), com quatro consultas de detalhe. Canonical, Canals, Reacher, Savvy Wealth e Supabase retornaram `unavailable`: esse status não indica a causa da falha nem se o board tem vagas. Seis candidatos à triagem tinham datas fora da janela de sete dias. Saíram **0 vagas recentes e 0 sem data verificável**; não houve bloqueio do guard, pausa do provedor ou resultado para testar `get_job`. Não houve retentativa nem mudança no lote ativo.
+
+Com o projeto compilado, o comando da prova fica disponível para uma nova execução **mediante aprovação**:
 
 ```sh
 VAGAS_POSTING_GUARD="$HOME/Dev/ai-job-search/tools/posting_guard.py" \

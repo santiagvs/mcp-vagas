@@ -32,23 +32,33 @@ defmodule VagasMcp.HTTPS do
         url
       ]
 
-      case LocalCommand.run("/usr/bin/curl", args, "", @max_body + 2_048, 4_500) do
-        {:ok, status, output} when status in [0, 22] -> parse(output)
-        _ -> {:error, :network_or_limit}
-      end
+      LocalCommand.run("/usr/bin/curl", args, "", @max_body + 2_048, 4_500)
+      |> classify_command()
     else
       {:error, :invalid_endpoint}
     end
   end
 
+  @doc false
+  def classify_command({:ok, status, output}) when status in [0, 22], do: parse(output)
+  def classify_command({:ok, 28, _}), do: {:error, :timeout}
+  def classify_command({:ok, 63, _}), do: {:error, :size_limit}
+
+  def classify_command({:error, reason}) when reason in [:timeout, :size_limit],
+    do: {:error, reason}
+
+  def classify_command({:error, :unavailable}), do: {:error, :helper_unavailable}
+  def classify_command(_), do: {:error, :network_error}
+
   defp parse(output) do
     with {at, width} <- List.last(:binary.matches(output, @marker)),
          body <- binary_part(output, 0, at),
-         true <- byte_size(body) <= @max_body,
          tail <- binary_part(output, at + width, byte_size(output) - at - width),
          [status, retry_after, type] <- :binary.split(tail, "\n", [:global]),
          {code, ""} <- Integer.parse(status) do
-      classify(code, body, retry_after, type)
+      if byte_size(body) <= @max_body,
+        do: classify(code, body, retry_after, type),
+        else: {:error, :size_limit}
     else
       _ -> {:error, :invalid_response}
     end
@@ -67,5 +77,6 @@ defmodule VagasMcp.HTTPS do
 
   defp classify(429, _, retry_after, _), do: {:error, {:rate_limited, retry_after}}
   defp classify(code, _, _, _) when code in [401, 403, 404, 410], do: {:error, code}
-  defp classify(_, _, _, _), do: {:error, :http_error}
+  defp classify(code, _, _, _) when code in 100..599, do: {:error, code}
+  defp classify(_, _, _, _), do: {:error, :invalid_response}
 end

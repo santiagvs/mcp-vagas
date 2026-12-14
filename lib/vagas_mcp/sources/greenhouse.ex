@@ -1,86 +1,97 @@
 defmodule VagasMcp.Sources.Greenhouse do
   @moduledoc false
-  alias VagasMcp.{Boards, Posting}
+  alias VagasMcp.{Boards, Posting, Roles}
   alias VagasMcp.Sources.{Batch, Fields}
 
-  @scan_per_board 30
   @details_per_refresh 5
 
-  def load(boards, now, get, clean) do
-    state = Enum.reduce(boards, Batch.empty(), &list(&1, &2, now, get, clean))
+  def load(boards, now, get, clean, role \\ nil) do
+    initial = Map.merge(Batch.empty(), %{details_by_board: %{}, detail_budget: MapSet.new()})
+    {listings, state} = Enum.map_reduce(boards, initial, &fetch_listing(&1, &2, now, get))
+    sizes = for {_, _, {:ok, jobs}} <- listings, do: length(jobs)
+    allowances = Batch.scan_allowances(sizes)
 
-    # Check one candidate from each board before a second from any board.
-    ordered =
-      state.postings
-      |> Enum.group_by(fn {_, {board, _}} -> board end)
-      |> Enum.flat_map(fn {_board, items} ->
-        items |> Enum.sort_by(&rank/1) |> Enum.with_index()
+    {state, []} =
+      Enum.reduce(listings, {state, allowances}, fn
+        {board, company, {:ok, jobs}}, {acc, [allowance | rest]} ->
+          {scan_listing(acc, board, company, jobs, allowance, now, clean, role), rest}
+
+        {board, company, {:error, reason}}, {acc, rest} ->
+          {Batch.report_error(acc, :greenhouse, board, company, reason, now), rest}
+
+        {board, company, :paused}, {acc, rest} ->
+          {Batch.report(acc, :greenhouse, board, company, "paused"), rest}
       end)
-      |> Enum.sort_by(fn {item, position} -> {position, rank(item)} end)
+
+    {relevant, unrelated} = Enum.split_with(state.postings, &(detail_priority(&1, role) < 2))
+
+    # Within an evidence tier, check one candidate per board before a second.
+    ordered =
+      relevant
+      |> Enum.group_by(fn {_, {board, _}} = item -> {detail_priority(item, role), board} end)
+      |> Enum.flat_map(fn {_, items} -> items |> Enum.sort_by(&rank/1) |> Enum.with_index() end)
+      |> Enum.sort_by(fn {item, position} ->
+        {detail_priority(item, role), position, rank(item)}
+      end)
       |> Enum.map(&elem(&1, 0))
 
-    {pending, without_detail} = Enum.split(ordered, @details_per_refresh)
+    {pending, overflow} = Enum.split(ordered, @details_per_refresh)
+    without_detail = overflow ++ unrelated
     initial = %{state | postings: without_detail, details_limited: without_detail != []}
     state = Enum.reduce(pending, initial, &detail(&1, &2, now, get, clean))
 
     %{
       state
       | postings: Enum.map(state.postings, &elem(&1, 0)),
-        sources: Enum.reverse(state.sources)
+        sources:
+          state.sources
+          |> Enum.reverse()
+          |> Enum.map(&add_detail_counts(&1, state, role, unrelated))
     }
   end
 
+  defp detail_priority({posting, _}, role), do: Roles.title_priority(posting, role)
+
   defp rank({posting, _}) do
-    location =
-      case {posting.modality, posting.region} do
-        {:remote, :eligible} -> 0
-        {:remote, :unknown} -> 1
-        {:unknown, :unknown} -> 3
-        _ -> 2
-      end
-
     edited = if posting.updated_at, do: -DateTime.to_unix(posting.updated_at), else: 0
-    {location, edited, posting.id}
+    {Fields.priority(posting), edited, posting.id}
   end
 
-  defp list({board, company}, %{stopped: true} = state, _, _, _) do
-    Batch.report(state, :greenhouse, board, company, "paused")
+  defp fetch_listing({board, company}, %{stopped: true} = state, _, _) do
+    {{board, company, :paused}, state}
   end
 
-  defp list({board, company}, state, now, get, clean) do
+  defp fetch_listing({board, company}, state, now, get) do
     case get.(Boards.url(:greenhouse, board)) do
-      {:ok, %{"jobs" => jobs}} when is_list(jobs) ->
-        selected = jobs |> Enum.sort_by(&edited_order/1) |> Enum.take(@scan_per_board)
-        result = Enum.reduce(selected, state, &add(&1, &2, board, company, now, clean))
-        capped = length(jobs) > length(selected)
-        result = %{result | scan_limited: result.scan_limited or capped}
-
-        Batch.report(result, :greenhouse, board, company, "listed", %{
-          "rows_received" => length(jobs),
-          "rows_selected" => length(selected),
-          "normalized" => length(result.postings) - length(state.postings),
-          "out_of_scope" => result.out_of_scope - state.out_of_scope,
-          "scan_limited" => capped
-        })
-
-      {:error, reason} ->
-        state
-        |> Batch.stop(reason, now)
-        |> Batch.report(:greenhouse, board, company, Batch.error_label(reason))
-
-      _ ->
-        Batch.report(state, :greenhouse, board, company, "invalid_response")
+      {:ok, %{"jobs" => jobs}} when is_list(jobs) -> {{board, company, {:ok, jobs}}, state}
+      {:error, reason} -> {{board, company, {:error, reason}}, Batch.stop(state, reason, now)}
+      _ -> {{board, company, {:error, :invalid_response}}, state}
     end
   end
 
-  defp add(job, state, board, company, now, clean) do
-    case normalize(job, board, company, now, clean) do
-      {:ok, item} -> keep(state, item)
-      {:error, :refresh_budget} -> %{state | scan_limited: true}
-      {:error, :invalid_fields} -> %{state | invalid: state.invalid + 1}
-      {:error, _} -> %{state | blocked: state.blocked + 1}
-      :skip -> %{state | out_of_scope: state.out_of_scope + 1}
-    end
+  defp scan_listing(state, board, company, jobs, allowance, now, clean, role) do
+    {candidates, counts} =
+      jobs
+      |> Enum.sort_by(&edited_order/1)
+      |> Batch.scan(
+        &normalize(&1, board, company, now, clean),
+        fn item -> {detail_priority(item, role), rank(item)} end,
+        allowance
+      )
+
+    %{state | postings: candidates ++ state.postings}
+    |> Batch.apply_scan(counts)
+    |> Batch.report(
+      :greenhouse,
+      board,
+      company,
+      "listed",
+      Map.merge(counts, %{
+        "rows_received" => length(jobs),
+        "normalized" => length(candidates),
+        "out_of_scope" => Batch.out_of_scope(counts["excluded_in_adapter"])
+      })
+    )
   end
 
   defp detail(item, %{stopped: true} = state, _, _, _),
@@ -88,32 +99,44 @@ defmodule VagasMcp.Sources.Greenhouse do
 
   defp detail({posting, {board, id}} = item, state, now, get, clean) do
     response = get.(Boards.url(:greenhouse, board) <> "/#{id}")
-    counted = %{state | details_requested: state.details_requested + 1}
 
     case response do
       {:ok, %{"id" => ^id} = data} ->
         case enrich(posting, data, now, clean) do
-          {:ok, updated} -> keep(counted, {updated, {board, id}})
-          {:error, :refresh_budget} -> keep(%{counted | details_limited: true}, item)
-          {:error, _} -> %{counted | blocked: counted.blocked + 1}
+          {:ok, updated} ->
+            state |> count_detail(board, "checked") |> keep({updated, {board, id}})
+
+          {:error, :refresh_budget} ->
+            %{state | details_limited: true}
+            |> count_detail(board, "refresh_budget")
+            |> keep(item)
+
+          {:error, _} ->
+            %{state | blocked: state.blocked + 1} |> count_detail(board, "blocked_by_guard")
         end
 
       {:error, :refresh_budget} ->
-        keep(%{state | details_limited: true}, item)
+        keep(
+          %{state | details_limited: true, detail_budget: MapSet.put(state.detail_budget, board)},
+          item
+        )
 
       {:error, 410} ->
         keep(
-          counted,
+          count_detail(state, board, "gone"),
           {%{posting | status: :closed, status_evidence: "HTTP 410 na API"}, {board, id}}
         )
 
       {:error, reason} ->
-        counted
+        state
+        |> count_detail(board, Batch.error_label(reason))
         |> Batch.stop(reason, now)
         |> keep(unverified(item, Batch.error_label(reason)))
 
       _ ->
-        keep(counted, unverified(item, "invalid_response"))
+        state
+        |> count_detail(board, "invalid_response")
+        |> keep(unverified(item, "invalid_response"))
     end
   end
 
@@ -126,11 +149,10 @@ defmodule VagasMcp.Sources.Greenhouse do
        )
        when is_integer(id) and id > 0 and id < 1_000_000_000_000_000 do
     if Map.get(job, "internal_job_id", :absent) == nil do
-      :skip
+      {:skip, "not_a_posting"}
     else
       with {:ok, [title, location]} <- Fields.safe_fields([title, location], clean),
-           role when not is_nil(role) <- Fields.role(title),
-           {modality, region} when region != :excluded <- Fields.place(title, location) do
+           {:ok, role, {modality, region}} <- Fields.classify(title, location) do
         posting = %Posting{
           id: "gh-#{board}-#{id}",
           source: "greenhouse",
@@ -149,9 +171,6 @@ defmodule VagasMcp.Sources.Greenhouse do
         }
 
         {:ok, {posting, {board, id}}}
-      else
-        {:error, _} = error -> error
-        _ -> :skip
       end
     end
   end
@@ -199,4 +218,32 @@ defmodule VagasMcp.Sources.Greenhouse do
   end
 
   defp keep(state, item), do: %{state | postings: [item | state.postings]}
+
+  defp count_detail(state, board, outcome) do
+    counts = Map.update(state.details_by_board, board, %{outcome => 1}, &Batch.count(&1, outcome))
+    %{state | details_requested: state.details_requested + 1, details_by_board: counts}
+  end
+
+  defp add_detail_counts(
+         %{"status" => "listed", "board" => board, "normalized" => count} = source,
+         state,
+         role,
+         unrelated
+       ) do
+    outcomes = Map.get(state.details_by_board, board, %{})
+    requested = Enum.sum(Map.values(outcomes))
+
+    Map.merge(source, %{
+      "details_requested" => requested,
+      "details_not_requested" => count - requested,
+      "details_skipped_for_role" => Enum.count(unrelated, fn {_, {id, _}} -> id == board end),
+      "detail_priority_role" => role,
+      "detail_outcomes" => outcomes,
+      "refresh_budget_exhausted" =>
+        source["refresh_budget_exhausted"] or MapSet.member?(state.detail_budget, board) or
+          Map.has_key?(outcomes, "refresh_budget")
+    })
+  end
+
+  defp add_detail_counts(source, _, _, _), do: source
 end

@@ -47,6 +47,36 @@ elixir --erl -noinput -S mix run --no-compile -e 'VagasMcp.Server.serve()'
 
 O cliente descobre o servidor com `server/discover`, lê os esquemas em `tools/list` e usa `tools/call` para invocar `list_sources`, `search_jobs` ou `get_job`. Para testar uma busca de backend, envie `{"role":"backend","limit":5}` como argumentos de `search_jobs`. Use um ID retornado para pedir os detalhes em `get_job`. Rode `test/support/stdio_probe.py` para testar a sequência sem digitar mensagens JSON-RPC.
 
+Para buscar contratações iniciais nos boards configurados, passe `{"founding_only":true}` a `search_jobs`. Para encontrar equipes antes de anunciarem a primeira vaga, veja o [guia de Founding Engineer](docs/founding-engineer.md).
+
+### Compatibilidade com agentes
+
+O MCP não depende de um modelo específico nem do agente `ai-job-search`. **Quem precisa ser compatível é o aplicativo que conecta ao MCP:** ele precisa poder iniciar um processo local por `stdio`, falar a revisão `2026-07-28` e permitir que o agente chame as ferramentas.
+
+| Aplicativo | Compatibilidade com este projeto |
+| --- | --- |
+| [OpenCode V2](https://opencode.ai/docs/mcp-servers) | Validado em Linux com `protocol: "2026-07-28"`. Agentes desse OpenCode podem usar `vagas` se tiverem permissão, independentemente do provedor do modelo. |
+| [Claude Code](https://code.claude.com/docs/en/mcp), [Codex local](https://developers.openai.com/codex/mcp) e [VS Code com Copilot](https://code.visualstudio.com/docs/agent-customization/mcp-servers) | Documentam MCP local por `stdio`, mas **não foram testados com este servidor**. A versão instalada precisa falar `2026-07-28`; clientes que só enviam `initialize` legado não conectam na configuração atual. |
+| [ChatGPT web](https://developers.openai.com/codex/mcp#connect-an-existing-mcp-server), [Claude.ai web](https://claude.com/docs/connectors) e outros portais que só aceitam URL de MCP remoto | Não conectam diretamente: este servidor não tem URL, porta HTTP nem endpoint hospedado. |
+
+Exemplo mínimo do OpenCode V2 para iniciar em modo simulado. Use um `cwd` absoluto e um `elixir` acessível no `PATH` do aplicativo. Não adicione `VAGAS_*` para o primeiro teste.
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "vagas": {
+        "type": "local",
+        "cwd": "/caminho/para/mcp-linkedin",
+        "command": ["elixir", "--erl", "-noinput", "-S", "mix", "run", "--no-compile", "-e", "VagasMcp.Server.serve()"],
+        "protocol": "2026-07-28"
+      }
+    }
+  }
+}
+```
+
 Na sessão do OpenCode que tiver `vagas` configurado, use `/mcps` para verificar a conexão. O OpenCode gerencia o subprocesso a partir do `opencode.jsonc`; não é preciso deixar outro terminal aberto. Descobrir e listar as ferramentas não consulta as fontes. O processo encerra quando o cliente fecha o canal. Não há agendamento de buscas, porta HTTP do MCP, perfil ou histórico na busca.
 
 ### Modo real (fintech e Curitiba)
@@ -64,11 +94,17 @@ A configuração usada no piloto local de `vagas` recebeu:
 
 Use `list_sources` para conferir a configuração sem consultar as fontes. `search_jobs` consulta os boards e verifica até cinco detalhes no Greenhouse, respeitando o [orçamento do piloto](docs/fontes.md#piloto-fintech-e-curitiba); os detalhes do Ashby vêm na listagem. Chamadas adicionais usam o cache; `get_job` não faz requisições externas. A descrição completa fica no link do empregador.
 
+Para ampliar a janela de publicação de sete dias, passe `{"role":"backend","window_days":14}` ou `{"window_days":30}`. Isso muda a triagem do mesmo cache, não o volume de requisições. Vagas sem data verificável continuam separadas em `undated`.
+
+Em buscas reais, `coverage_partial` sinaliza boards indisponíveis ou leitura incompleta. Em `sources`, `status: "listed"` com `rows_received: 0` é uma listagem vazia; `timeout`, `size_limit`, `refresh_budget` e `http_error` (com `http_status` quando disponível) não significam que o board esteja vazio. `next_refresh_at` indica quando **uma próxima busca poderá atualizar** o provedor: não há atualização agendada nem retentativa automática. `rows_examined`, `unexamined_rows`, `excluded_in_adapter` e `excluded_in_triage` mostram onde cada board perdeu cobertura ou resultados.
+
+Em cada atualização do cache, o cargo pedido orienta a seleção de candidatos e os até cinco detalhes do Greenhouse. `detail_priority_role` informa qual filtro orientou essa escolha; trocar o filtro sobre o mesmo cache não abre uma cota nova. Em buscas de backend, `backend_evidence` distingue evidência no título (`title`) de responsabilidades descritas no anúncio (`description`). Cargos genéricos sem descrição que permita a checagem não entram como backend confirmado; aparecem na contagem `role_unverified`.
+
 O modo real usa `/usr/bin/curl` e `/usr/bin/python3` fornecidos pelo sistema. O comando do MCP não instala nada. Remova as variáveis `VAGAS_*` da entrada local e recarregue o OpenCode para voltar à simulação. Não reinicie o servidor para forçar nova consulta durante uma pausa da fonte.
 
 QuintoAndar, Wikimedia e Canals não fazem parte do lote ativo. `search_jobs` informa os status dos boards consultados e as contagens de exclusões na triagem; `history_checked` continua `false` no MCP. O teste real separado (`--targeted`) não roda por padrão.
 
-A [pesquisa internacional](docs/fontes-internacionais.md) tem um lote separado (`--international`), preparado para validação e ainda desligado.
+A [pesquisa internacional](docs/fontes-internacionais.md) tem um lote separado (`--international`), testado em uma busca isolada e ainda desligado no OpenCode.
 
 Se o perfil, as preferências, o histórico ou o guard canônico estiverem em outro checkout, basta indicar o caminho. Mantenha esses arquivos fora do contexto do modelo e não cole seu conteúdo em prompts ou logs.
 

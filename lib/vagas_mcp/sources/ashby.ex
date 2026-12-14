@@ -1,57 +1,86 @@
 defmodule VagasMcp.Sources.Ashby do
   @moduledoc false
-  alias VagasMcp.{Boards, Posting}
+  alias VagasMcp.{Boards, Posting, Roles}
   alias VagasMcp.Sources.{Batch, Fields}
 
-  @scan_per_board 30
   @uuid ~r/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
 
-  def load(boards, now, get, clean) do
-    state = Enum.reduce(boards, Batch.empty(), &list(&1, &2, now, get, clean))
+  def load(boards, now, get, clean, role \\ nil) do
+    state = Enum.reduce(boards, Batch.empty(), &list(&1, &2, now, get, clean, role))
     %{state | sources: Enum.reverse(state.sources)}
   end
 
-  defp list({board, company}, %{stopped: true} = state, _, _, _) do
+  defp list({board, company}, %{stopped: true} = state, _, _, _, _) do
     Batch.report(state, :ashby, board, company, "paused")
   end
 
-  defp list({board, company}, state, now, get, clean) do
+  defp list({board, company}, state, now, get, clean, role) do
     case get.(Boards.url(:ashby, board)) do
       {:ok, %{"apiVersion" => "1", "jobs" => jobs}} when is_list(jobs) ->
         listed = Enum.filter(jobs, &match?(%{"isListed" => true}, &1))
 
-        selected = listed |> Enum.sort_by(&publication_order/1) |> Enum.take(@scan_per_board)
-        result = Enum.reduce(selected, state, &add(&1, &2, board, company, now, clean))
-        capped = length(listed) > length(selected)
-        result = %{result | scan_limited: result.scan_limited or capped}
+        {candidates, counts} =
+          listed
+          |> Enum.sort_by(&publication_order/1)
+          |> Batch.scan(&normalize(&1, board, company, now, clean), fn {posting, _} ->
+            priority = date_priority(posting.published_at, now)
 
-        Batch.report(result, :ashby, board, company, "listed", %{
-          "rows_received" => length(jobs),
-          "listed_rows" => length(listed),
-          "rows_selected" => length(selected),
-          "normalized" => length(result.postings) - length(state.postings),
-          "out_of_scope" => result.out_of_scope - state.out_of_scope,
-          "scan_limited" => capped
-        })
+            {priority == 3, Roles.title_priority(posting, role), priority,
+             Fields.priority(posting)}
+          end)
+
+        {postings, rejected, exhausted?} = enrich_candidates(candidates, clean)
+        limited = counts["scan_limited"] or exhausted?
+
+        counts =
+          Map.merge(counts, %{
+            "rows_received" => length(jobs),
+            "listed_rows" => length(listed),
+            "normalized" => length(postings),
+            "out_of_scope" => Batch.out_of_scope(counts["excluded_in_adapter"]),
+            "scan_limited" => limited,
+            "detail_priority_role" => role,
+            "refresh_budget_exhausted" => counts["refresh_budget_exhausted"] or exhausted?,
+            "descriptions_rejected" => rejected,
+            "candidates_not_enriched" => length(candidates) - length(postings) - rejected
+          })
+
+        %{state | postings: postings ++ state.postings, blocked: state.blocked + rejected}
+        |> Batch.apply_scan(counts)
+        |> Batch.report(:ashby, board, company, "listed", counts)
 
       {:error, reason} ->
-        state
-        |> Batch.stop(reason, now)
-        |> Batch.report(:ashby, board, company, Batch.error_label(reason))
+        Batch.report_error(state, :ashby, board, company, reason, now)
 
       _ ->
         Batch.report(state, :ashby, board, company, "invalid_response")
     end
   end
 
-  defp add(job, state, board, company, now, clean) do
-    case normalize(job, board, company, now, clean) do
-      {:ok, posting} -> %{state | postings: [posting | state.postings]}
-      {:error, :refresh_budget} -> %{state | scan_limited: true}
-      {:error, :invalid_fields} -> %{state | invalid: state.invalid + 1}
-      {:error, _} -> %{state | blocked: state.blocked + 1}
-      :skip -> %{state | out_of_scope: state.out_of_scope + 1}
-    end
+  defp enrich_candidates(candidates, clean) do
+    Enum.reduce_while(candidates, {[], 0, false}, fn {posting, job}, {items, rejected, false} ->
+      case description(job, clean) do
+        {:ok, description} ->
+          posting = Fields.refine_place(posting, description)
+          requirements = Fields.requirements(description, posting)
+
+          enriched = %{
+            posting
+            | description: description,
+              required: requirements.required,
+              preferred: requirements.preferred,
+              ambiguous: requirements.ambiguous
+          }
+
+          {:cont, {[enriched | items], rejected, false}}
+
+        {:error, :refresh_budget} ->
+          {:halt, {items, rejected, true}}
+
+        {:error, _} ->
+          {:cont, {items, rejected + 1, false}}
+      end
+    end)
   end
 
   defp normalize(
@@ -64,11 +93,9 @@ defmodule VagasMcp.Sources.Ashby do
     with {:ok, id} <- job_id(url, board),
          {:ok, [title | locations]} <-
            Fields.safe_fields([title, location | extra_locations(job)], clean),
-         role when not is_nil(role) <- Fields.role(title),
          location = locations |> Enum.uniq() |> Enum.join("; "),
-         {modality, region} when region != :excluded <-
-           Fields.place(title, location, workplace(job["workplaceType"])),
-         {:ok, description} <- description(job, clean) do
+         {:ok, role, {modality, region}} <-
+           Fields.classify(title, location, workplace(job["workplaceType"])) do
       published_at = Fields.date(job["publishedAt"])
 
       posting = %Posting{
@@ -82,7 +109,6 @@ defmodule VagasMcp.Sources.Ashby do
         region: region,
         role: role,
         url: "https://jobs.ashbyhq.com/#{board}/#{id}",
-        description: description,
         published_at: published_at,
         publication_basis: if(published_at, do: :original_last),
         checked_at: now,
@@ -90,19 +116,7 @@ defmodule VagasMcp.Sources.Ashby do
         status_evidence: "Marcada como listada pelo board oficial na hora da consulta."
       }
 
-      posting = Fields.refine_place(posting, description)
-      requirements = Fields.requirements(description, posting)
-
-      {:ok,
-       %{
-         posting
-         | required: requirements.required,
-           preferred: requirements.preferred,
-           ambiguous: requirements.ambiguous
-       }}
-    else
-      {:error, _} = error -> error
-      _ -> :skip
+      {:ok, {posting, job}}
     end
   end
 
@@ -155,6 +169,16 @@ defmodule VagasMcp.Sources.Ashby do
     do: Fields.description(html, :html, clean)
 
   defp description(job, clean), do: Fields.description(job["descriptionPlain"], :text, clean)
+
+  defp date_priority(nil, _now), do: 2
+
+  defp date_priority(date, now) do
+    case DateTime.diff(now, date, :microsecond) do
+      age when age >= 0 and age <= 7 * 86_400_000_000 -> 0
+      age when age >= 0 and age <= 30 * 86_400_000_000 -> 1
+      _ -> 3
+    end
+  end
 
   defp publication_order(job) do
     case Fields.date(job["publishedAt"]) do

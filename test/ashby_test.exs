@@ -91,6 +91,39 @@ defmodule VagasMcp.AshbyTest do
     end
   end
 
+  test "scans guarded metadata beyond row 30 but never sends unrelated descriptions to the guard" do
+    unrelated =
+      for number <- 1..36,
+          do: job(number, %{"title" => "Accountant", "descriptionHtml" => "never inspect"})
+
+    target = job(37, %{"publishedAt" => "2026-12-09T00:00:00Z"})
+
+    truncated_rows =
+      for number <- 38..95, do: job(number, %{"title" => "Accountant", "publishedAt" => nil})
+
+    guard = fn
+      :html, "never inspect" -> flunk("unrelated description processed")
+      _, text -> {:ok, text}
+    end
+
+    assert %{postings: [%{title: "Backend Engineer"}], sources: [source]} =
+             Ashby.load(
+               @boards,
+               @now,
+               fn @base -> response(unrelated ++ [target] ++ truncated_rows) end,
+               guard
+             )
+
+    assert %{
+             "rows_received" => 95,
+             "rows_examined" => 90,
+             "unexamined_rows" => 5,
+             "excluded_in_adapter" => %{"role" => 89},
+             "scan_limited" => true,
+             "refresh_budget_exhausted" => false
+           } = source
+  end
+
   test "accepts case variation only on the known board segment of public listing URLs" do
     path = Boards.url(:ashby, "reacher")
     uuid = "00000000-0000-0000-0000-000000000001"

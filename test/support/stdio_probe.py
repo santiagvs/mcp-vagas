@@ -105,6 +105,7 @@ def verify(probe):
 
     result = probe.tool("search_jobs")["structuredContent"]
     assert result["mode"] == "simulated"
+    assert result["window_days"] == 7
     assert [job["id"] for job in result["recent"]] == [
         "elixir-remoto", "fullstack-ja-enviada", "dotnet-curitiba",
     ]
@@ -124,6 +125,15 @@ def verify(probe):
     assert probe.tool("get_job", id="../invalid")["isError"] is True
     assert probe.tool("search_jobs", limit=0)["isError"] is True
     assert probe.tool("search_jobs", path="profile.json")["isError"] is True
+    assert probe.tool("search_jobs", window_days=8)["isError"] is True
+    assert probe.tool("search_jobs", window_days="30")["isError"] is True
+    assert probe.tool("search_jobs", window_days=14)["structuredContent"]["window_days"] == 14
+    extended = probe.tool("search_jobs", window_days=30)["structuredContent"]
+    assert extended["window_days"] == 30
+    assert "dotnet-antiga" in [job["id"] for job in extended["recent"]]
+    assert [job["id"] for job in extended["undated"]] == ["produto-sem-data"]
+    founding = probe.tool("search_jobs", founding_only=True)["structuredContent"]
+    assert founding["recent"] == founding["undated"] == []
 
     return {
         "protocol": VERSION,

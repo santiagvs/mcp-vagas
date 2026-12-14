@@ -1,30 +1,61 @@
 defmodule VagasMcp.Triage do
   @moduledoc false
-  alias VagasMcp.{Posting, PostingGuard}
+  alias VagasMcp.{Posting, PostingGuard, Roles}
 
   @roles [:software_engineer, :backend, :product_engineer, :full_stack]
+  @windows [7, 14, 30]
+  @default_window 7
 
   def roles, do: Enum.map(@roles, &Atom.to_string/1)
+  def max_window, do: List.last(@windows)
+
+  def tool_options(arguments) do
+    [
+      role: arguments["role"],
+      founding_only: Map.get(arguments, "founding_only", false),
+      window_days: Map.get(arguments, "window_days", @default_window)
+    ]
+  end
 
   def search(postings, now, guard, options \\ []) do
     role = Keyword.get(options, :role)
+    founding_only = Keyword.get(options, :founding_only, false)
+    window = Keyword.get(options, :window_days, @default_window)
     {checked, rejected} = Enum.split_with(postings, &PostingGuard.allow?(&1, guard))
 
-    {entries, excluded} =
-      Enum.reduce(checked, {[], %{}}, fn posting, {entries, excluded} ->
+    {entries, excluded, excluded_by_board} =
+      Enum.reduce(checked, {[], %{}, %{}}, fn posting, {entries, excluded, by_board} ->
         reason =
           cond do
-            posting.role not in @roles -> :role
-            role != nil and Atom.to_string(posting.role) != role -> :role
-            posting.status == :closed -> :closed
-            location_rank(posting) == :excluded -> :location
-            true -> publication_bucket(posting, now)
+            posting.role not in @roles ->
+              :role
+
+            posting.status == :closed ->
+              :closed
+
+            location_rank(posting) == :excluded ->
+              :location
+
+            role != nil and is_nil(Roles.evidence(posting, role)) ->
+              if Roles.title_priority(posting, role) == 1 and is_nil(posting.description),
+                do: :role_unverified,
+                else: :role
+
+            founding_only and is_nil(Posting.founding_signal(posting)) ->
+              :no_founding_signal
+
+            true ->
+              publication_bucket(posting, now, window)
           end
 
         if reason in [:recent, :undated] do
-          {[{posting, reason} | entries], excluded}
+          {[{posting, reason} | entries], excluded, by_board}
         else
-          {entries, Map.update(excluded, Atom.to_string(reason), 1, &(&1 + 1))}
+          label = Atom.to_string(reason)
+          count = fn counts -> Map.update(counts, label, 1, &(&1 + 1)) end
+
+          {entries, count.(excluded),
+           Map.update(by_board, board_key(posting), %{label => 1}, count)}
         end
       end)
 
@@ -37,6 +68,8 @@ defmodule VagasMcp.Triage do
       undated: select(groups, :undated),
       blocked_by_guard: length(rejected),
       excluded: excluded,
+      excluded_by_board: excluded_by_board,
+      window_days: window,
       duplicates_removed: length(entries) - length(groups)
     }
   end
@@ -49,8 +82,14 @@ defmodule VagasMcp.Triage do
       "recent" => Enum.map(recent, fn {posting, _keys} -> Posting.public(posting) end),
       "undated" => Enum.map(undated, fn {posting, _keys} -> Posting.public(posting) end),
       "blocked_by_guard" => result.blocked_by_guard,
+      "window_days" => result.window_days,
       "truncated" => length(result.recent) + length(result.undated) > limit
     }
+  end
+
+  def board_key(posting) do
+    [board | _] = String.split(posting.source_id, "/", parts: 2)
+    {posting.source, board}
   end
 
   def private(result, profile, history) do
@@ -119,18 +158,22 @@ defmodule VagasMcp.Triage do
     {if(bucket == :recent, do: 0, else: 1), location_rank(posting), time, posting.id}
   end
 
-  defp publication_bucket(%{published_at: %DateTime{} = date, publication_basis: basis}, now)
+  defp publication_bucket(
+         %{published_at: %DateTime{} = date, publication_basis: basis},
+         now,
+         window
+       )
        when basis in [:original_first, :original_last] do
     age = DateTime.diff(now, date, :microsecond)
 
     cond do
       age < 0 -> :future_publication
-      age <= 7 * 86_400 * 1_000_000 -> :recent
+      age <= window * 86_400 * 1_000_000 -> :recent
       true -> :older_than_window
     end
   end
 
-  defp publication_bucket(_posting, _now), do: :undated
+  defp publication_bucket(_posting, _now, _window), do: :undated
 
   defp location_rank(%{modality: :remote, region: :eligible}), do: 0
   defp location_rank(%{modality: :remote, region: :unknown}), do: 1

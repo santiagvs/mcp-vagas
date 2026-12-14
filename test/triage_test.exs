@@ -44,6 +44,77 @@ defmodule VagasMcp.TriageTest do
     assert ids(result["undated"]) == ["aggregated", "date-only"]
   end
 
+  test "uses a rolling 14-day UTC window and never substitutes updated_at for publication" do
+    now = ~U[2026-12-14 00:46:33.533665Z]
+    boundary = ~U[2026-11-30 00:46:33.533665Z]
+
+    postings = [
+      sample("boundary", published_at: boundary),
+      sample("outside", published_at: DateTime.add(boundary, -1, :microsecond), updated_at: now),
+      sample("future", published_at: DateTime.add(now, 1, :microsecond)),
+      sample("at-now", published_at: now, publication_basis: :original_last),
+      sample("updated-only",
+        published_at: nil,
+        publication_basis: nil,
+        updated_at: now,
+        status: :unconfirmed
+      )
+    ]
+
+    result = Triage.search(postings, now, &Fixtures.guard_simulado/1, window_days: 14)
+    assert result.excluded == %{"older_than_window" => 1, "future_publication" => 1}
+    public = Triage.public(result, 20)
+    assert public["window_days"] == 14
+    assert ids(public["recent"]) == ["at-now", "boundary"]
+
+    assert [
+             %{
+               "id" => "updated-only",
+               "publication" => %{"date" => nil, "basis" => nil},
+               "availability" => %{"status" => "unconfirmed"}
+             }
+           ] = public["undated"]
+  end
+
+  test "backend evidence can come from explicit responsibilities, not adjacent work or tech mentions" do
+    postings = [
+      sample("hybrid-role", title: "Full Stack / Backend Engineer", role: :full_stack),
+      sample("backend-duty",
+        title: "Senior Software Engineer",
+        role: :software_engineer,
+        description: "Build and maintain our REST APIs."
+      ),
+      sample("frontend-only",
+        title: "Software Engineer",
+        role: :software_engineer,
+        description: "Build user interfaces consuming REST APIs. Experience working with .NET."
+      ),
+      sample("ambiguous", title: "Full Stack Engineer", role: :full_stack, description: nil),
+      sample("blocked",
+        title: "Software Engineer",
+        role: :software_engineer,
+        description: "Build APIs."
+      )
+    ]
+
+    result =
+      Triage.search(postings, Fixtures.now(), fn p -> if(p.id != "blocked", do: :ok) end,
+        role: "backend"
+      )
+
+    assert result.excluded == %{"role" => 1, "role_unverified" => 1}
+    assert result.blocked_by_guard == 1
+
+    assert [
+             %{
+               "id" => "backend-duty",
+               "role" => "software_engineer",
+               "backend_evidence" => "description"
+             },
+             %{"id" => "hybrid-role", "role" => "full_stack", "backend_evidence" => "title"}
+           ] = Triage.public(result, 20)["recent"]
+  end
+
   test "only the private view suppresses applied jobs and compares evidence by requirement type" do
     result = search() |> Triage.private(Fixtures.profile(), Fixtures.history())
     assert result["history_checked"]

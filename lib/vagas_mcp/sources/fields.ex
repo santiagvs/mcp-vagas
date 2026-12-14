@@ -1,5 +1,6 @@
 defmodule VagasMcp.Sources.Fields do
   @moduledoc false
+  alias VagasMcp.{Founding, Roles}
 
   @readable ~r/\A[^\p{C}<>\r\n]+\z/u
   @brazil ~r/\b(?:brazil|brasil|curitiba)\b/iu
@@ -14,7 +15,7 @@ defmodule VagasMcp.Sources.Fields do
   def role(title) do
     cond do
       Regex.match?(
-        ~r/\b(?:engineering manager|gerente de engenharia|director|vice president|head of)\b/iu,
+        ~r/\b(?:engineering manager|gerente de engenharia|director|vice president|head of|quality assurance|qa engineer|software (?:test|quality) engineer|test automation engineer)\b/iu,
         title
       ) ->
         nil
@@ -25,13 +26,14 @@ defmodule VagasMcp.Sources.Fields do
       Regex.match?(~r/\b(?:product engineer|engenheir[oa] de produto)\b/iu, title) ->
         :product_engineer
 
-      Regex.match?(~r/\bback[ -]?end\b|\.net\b/iu, title) ->
+      Roles.backend_title?(title) or
+          Regex.match?(~r/(?:\.net\b|(?<!\w)c\#(?!\w))/iu, title) ->
         :backend
 
       Regex.match?(
-        ~r/\b(?:software (?:engineer|developer)|engenheir[oa](?:\([oa]\))? de software|desenvolvedor(?:a|\(a\))? de software)\b/iu,
+        ~r/\b(?:software (?:engineer|developer|development engineer)|engenheir[oa](?:\([oa]\))? de software|desenvolvedor(?:a|\(a\))? de (?:software|sistemas))\b/iu,
         title
-      ) ->
+      ) or Founding.title?(title) ->
         :software_engineer
 
       true ->
@@ -51,6 +53,21 @@ defmodule VagasMcp.Sources.Fields do
       true -> {:unknown, :excluded}
     end
   end
+
+  def classify(title, location, declared_mode \\ :unknown) do
+    with role when not is_nil(role) <- role(title),
+         {_, region} = place when region != :excluded <- place(title, location, declared_mode) do
+      {:ok, role, place}
+    else
+      nil -> {:skip, "role"}
+      _ -> {:skip, "location"}
+    end
+  end
+
+  def priority(%{modality: :remote, region: :eligible}), do: 0
+  def priority(%{modality: :remote, region: :unknown}), do: 1
+  def priority(%{modality: :unknown}), do: 3
+  def priority(_posting), do: 2
 
   defp modality(text) do
     cond do

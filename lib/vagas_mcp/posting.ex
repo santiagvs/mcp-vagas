@@ -1,5 +1,6 @@
 defmodule VagasMcp.Posting do
   @moduledoc false
+  alias VagasMcp.{Founding, Roles}
 
   @enforce_keys [:id, :source, :source_id, :title, :company, :location, :modality, :role, :url]
   defstruct @enforce_keys ++
@@ -18,6 +19,7 @@ defmodule VagasMcp.Posting do
               ]
 
   def identity(posting), do: {posting.source, posting.source_id}
+  def founding_signal(posting), do: Founding.signal(posting.title, posting.description)
 
   def public(posting) do
     %{
@@ -27,6 +29,8 @@ defmodule VagasMcp.Posting do
       "location" => posting.location,
       "modality" => label(posting.modality),
       "role" => label(posting.role),
+      "backend_evidence" => Roles.evidence(posting, "backend"),
+      "founding_signal" => label(founding_signal(posting)),
       "brazil_eligibility" => label(posting.region),
       "source" => posting.source,
       "url" => posting.url,

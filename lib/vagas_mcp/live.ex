@@ -18,12 +18,14 @@ defmodule VagasMcp.Live do
         name: __MODULE__
       )
 
-  def search(arguments) do
-    with {:ok, snapshots, now} <- GenServer.call(__MODULE__, :snapshot, 55_000) do
+  def search(arguments, server \\ __MODULE__) do
+    with {:ok, snapshots, now} <- GenServer.call(server, {:snapshot, arguments["role"]}, 55_000) do
       result =
         snapshots
         |> Enum.flat_map(& &1.postings)
-        |> Triage.search(now, fn _ -> :ok end, role: arguments["role"])
+        |> Triage.search(now, fn _ -> :ok end, Triage.tool_options(arguments))
+
+      sources = Enum.flat_map(snapshots, & &1.sources) |> annotate_sources(result)
 
       response =
         result
@@ -31,7 +33,8 @@ defmodule VagasMcp.Live do
         |> Map.merge(%{
           "mode" => "live",
           "reference_time" => DateTime.to_iso8601(now),
-          "sources" => Enum.flat_map(snapshots, & &1.sources),
+          "sources" => sources,
+          "coverage_partial" => Enum.any?(sources, &partial?/1),
           "history_checked" => false,
           "scan_limited" => Enum.any?(snapshots, & &1.scan_limited),
           "details_limited" => Enum.any?(snapshots, & &1.details_limited),
@@ -48,6 +51,25 @@ defmodule VagasMcp.Live do
 
       {:ok, response}
     end
+  end
+
+  defp annotate_sources(sources, result) do
+    Enum.map(sources, fn %{"id" => provider, "board" => board} = source ->
+      Map.put(
+        source,
+        "excluded_in_triage",
+        Map.get(result.excluded_by_board, {provider, board}, %{})
+      )
+    end)
+  end
+
+  defp partial?(source) do
+    source["status"] != "listed" or source["scan_limited"] == true or
+      Map.get(source, "details_not_requested", 0) > 0 or
+      Enum.any?(
+        Map.keys(Map.get(source, "detail_outcomes", %{})),
+        &(&1 not in ["checked", "gone", "blocked_by_guard"])
+      )
   end
 
   def job(id) do
@@ -85,6 +107,12 @@ defmodule VagasMcp.Live do
               }
             end,
           "coverage" => "Boards selecionados; cache de uma hora por fonte.",
+          "rows_examined_per_board_base" => Batch.scan_limit(),
+          "rows_examined_per_board_limit" => %{
+            "greenhouse" => Batch.scan_limit() * 2,
+            "ashby" => Batch.scan_limit()
+          },
+          "candidates_per_board_limit" => Batch.candidate_limit(),
           "history_checked" => false
         }
 
@@ -104,13 +132,15 @@ defmodule VagasMcp.Live do
   end
 
   @impl true
-  def handle_call(:snapshot, _from, state) do
+  def handle_call(:snapshot, from, state), do: handle_call({:snapshot, nil}, from, state)
+
+  def handle_call({:snapshot, role}, _from, state) do
     now = state.clock.()
 
     case state.config do
       {:ok, boards, path} ->
         if state.guard.available?(path) do
-          {snapshots, providers} = refresh(state, now, boards, path)
+          {snapshots, providers} = refresh(state, now, boards, path, role)
           {:reply, {:ok, snapshots, now}, %{state | providers: providers}}
         else
           providers =
@@ -131,7 +161,8 @@ defmodule VagasMcp.Live do
       with {:ok, _, path} <- state.config,
            true <- state.guard.available?(path),
            %Posting{} = posting <- find_job(state.providers, id, now),
-           result <- Triage.search([posting], now, fn _ -> :ok end),
+           result <-
+             Triage.search([posting], now, fn _ -> :ok end, window_days: Triage.max_window()),
            [{visible, _keys}] <- result.recent ++ result.undated do
         visible
       else
@@ -155,32 +186,45 @@ defmodule VagasMcp.Live do
     {:noreply, %{state | providers: providers}}
   end
 
-  defp refresh(state, now, boards, path) do
+  defp refresh(state, now, boards, path, role) do
     configured =
       for {provider, adapter} <- @providers,
           Map.has_key?(boards, provider),
           do: {provider, adapter}
 
     due = Enum.filter(configured, fn {provider, _} -> due?(state.providers[provider], now) end)
-    providers = refresh_due(due, state, now, boards, path)
+    providers = refresh_due(due, state, now, boards, path, role)
 
     snapshots =
       Enum.map(configured, fn {provider, _} ->
         entry = Map.fetch!(providers, provider)
 
-        cond do
-          fresh?(entry, now) -> entry.snapshot
-          entry.next == :disabled -> unavailable(provider, boards[provider], "access_denied")
-          true -> unavailable(provider, boards[provider], "paused")
-        end
+        snapshot =
+          cond do
+            fresh?(entry, now) -> entry.snapshot
+            entry.next == :disabled -> unavailable(provider, boards[provider], "access_denied")
+            true -> unavailable(provider, boards[provider], "paused")
+          end
+
+        next = next_refresh_at(entry.next)
+        %{snapshot | sources: Enum.map(snapshot.sources, &Map.put(&1, "next_refresh_at", next))}
       end)
 
     {snapshots, providers}
   end
 
-  defp refresh_due([], state, _, _, _), do: state.providers
+  defp next_refresh_at(:disabled), do: nil
 
-  defp refresh_due(due, state, now, boards, path) do
+  defp next_refresh_at(next) do
+    case DateTime.from_unix(next, :microsecond) do
+      {:ok, date} -> DateTime.to_iso8601(date)
+      {:error, _} -> nil
+    end
+  end
+
+  defp refresh_due([], state, _, _, _, _), do: state.providers
+
+  defp refresh_due(due, state, now, boards, path, role) do
     deadline = System.monotonic_time(:millisecond) + @refresh_budget
     {:ok, supervisor} = Task.Supervisor.start_link()
 
@@ -199,7 +243,7 @@ defmodule VagasMcp.Live do
               else: {:error, :refresh_budget}
           end
 
-          {provider, adapter.load(Map.fetch!(boards, provider), now, get, clean)}
+          {provider, adapter.load(Map.fetch!(boards, provider), now, get, clean, role)}
         end,
         max_concurrency: 2,
         timeout: @refresh_budget + 1_000,

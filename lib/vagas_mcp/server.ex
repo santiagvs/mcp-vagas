@@ -37,6 +37,13 @@ defmodule VagasMcp.Server do
       description: "Família de cargo; omita para todas.",
       enum: ["software_engineer", "backend", "product_engineer", "full_stack"]
 
+    argument "founding_only", :boolean,
+      description: "Mostra só vagas com sinal de contratação inicial no título ou anúncio."
+
+    argument "window_days", :integer,
+      description: "Janela de publicação de 7 (padrão), 14 ou 30 dias. Usa o mesmo cache.",
+      enum: [7, 14, 30]
+
     argument "limit", :integer,
       minimum: 1,
       maximum: 20,
@@ -52,7 +59,11 @@ defmodule VagasMcp.Server do
     defp simulated(arguments) do
       result =
         Fixtures.postings()
-        |> Triage.search(Fixtures.now(), &Fixtures.guard_simulado/1, role: arguments["role"])
+        |> Triage.search(
+          Fixtures.now(),
+          &Fixtures.guard_simulado/1,
+          Triage.tool_options(arguments)
+        )
         |> Triage.public(Map.get(arguments, "limit", 10))
         |> Map.put("mode", "simulated")
         |> Map.put("reference_time", DateTime.to_iso8601(Fixtures.now()))
