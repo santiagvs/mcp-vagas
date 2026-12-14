@@ -24,6 +24,8 @@ O [Demo Day do Latitud](https://reveal.latitud.com/) reúne fundadores pre-seed 
 
 Em **Curitiba**, use a [agenda do Vale do Pinhão](https://valedopinhao.com.br/) e procure as próximas edições do *Business Round*, os finalistas do [Pitch Vale do Pinhão](https://curitiba.pr.gov.br/noticias/pitch-vale-do-pinhao-premia-startups-e-fortalece-ecossistema-de-inovacao-de-curitiba/84472) e encontros do Sebrae/PR. Comece por finalistas com protótipo ou primeiros clientes, não só pelos vencedores. O [YC Co-Founder Matching](https://www.ycombinator.com/cofounder-matching) é outra trilha, **só se a pessoa quiser sociedade**, não um substituto de emprego remunerado.
 
+**Clustter:** pista manual para investigar com os fundadores. Sem board documentado para automatizar, nem confirmação de vaga aberta, ordem da contratação ou possibilidade de trabalhar a partir de Curitiba. Confirme identidade, canal público e condições antes de tratar como oportunidade.
+
 ## Rotina e triagem
 
 - Acompanhe o [Who is hiring? do Hacker News](https://news.ycombinator.com/item?id=50716606), [YC Startup Jobs](https://www.ycombinator.com/jobs), demo days e páginas dos próprios fundadores. Busque `first engineering hire`, `founding engineer`, `engineer #2` e `technical co-founder` separadamente. Não descarte um bom lead de relacionamento por ter mais de sete dias: reconfirme seu estado antes de entrar em contato.
@@ -33,4 +35,8 @@ Em **Curitiba**, use a [agenda do Vale do Pinhão](https://valedopinhao.com.br/)
 
 ## O que o MCP cobre
 
-`search_jobs` aceita `{"founding_only":true,"limit":10}`. O filtro usa anúncios dos boards já configurados, com os mesmos limites de fonte, data e localização. `founding_signal` indica `title_only` ou uma afirmação explícita do anúncio (`ad_says_first`, `ad_says_second`), não uma verificação independente. Um anúncio pode não entrar se a descrição não tiver sido consultada ou se usar outra redação. O MCP não importa contatos ou anúncios desta pesquisa e não ativa consultas no Hacker News, YC, Latitud ou LinkedIn.
+`search_jobs` aceita `{"founding_only":true,"limit":10}`. Se essa busca iniciar a atualização, o Greenhouse prioriza títulos explícitos e reserva parte dos mesmos cinco detalhes para investigar um título adjacente. Sobre cache aquecido, o filtro não força atualização; confira `cache_intent`, `details_partial` e `coverage_partial` para interpretar um resultado vazio.
+
+`founding_signal` indica `title_only` ou uma afirmação explícita do anúncio (`ad_says_first`, `ad_says_second`), não uma verificação independente. Nem “early engineering hire” nem a falta de descrição provam ordem de contratação. Confirme com os fundadores o que se está contando e se a posição ainda existe. O MCP não importa contatos ou anúncios desta pesquisa e não ativa consultas no Hacker News, YC, Latitud ou LinkedIn.
+
+As vagas de contratação inicial geograficamente compatíveis aparecem em `ambitious`; as que precisam de confirmação ficam em `location_review`, mesmo com sinal de Founding. Uma empresa desta trilha é uma pista de relacionamento, não uma vaga aberta.

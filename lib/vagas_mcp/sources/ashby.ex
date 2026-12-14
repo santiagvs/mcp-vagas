@@ -5,10 +5,19 @@ defmodule VagasMcp.Sources.Ashby do
 
   @uuid ~r/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/
 
-  def load(boards, now, get, clean, role \\ nil) do
-    state = Enum.reduce(boards, Batch.empty(), &list(&1, &2, now, get, clean, role))
-    %{state | sources: Enum.reverse(state.sources)}
+  def load(boards, now, get, clean, intent \\ []) do
+    role = intent[:role]
+
+    boards
+    |> Enum.reduce(Batch.empty(), fn board, state ->
+      next = list(board, state, now, get, clean, role)
+      if checkpoint = intent[:checkpoint], do: checkpoint.(ordered(next))
+      next
+    end)
+    |> ordered()
   end
+
+  defp ordered(state), do: %{state | sources: Enum.reverse(state.sources)}
 
   defp list({board, company}, %{stopped: true} = state, _, _, _, _) do
     Batch.report(state, :ashby, board, company, "paused")

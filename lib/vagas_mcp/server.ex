@@ -80,7 +80,7 @@ defmodule VagasMcp.Server do
     argument "id", :string,
       required: true,
       max_length: 64,
-      pattern: "^[a-z0-9-]+$",
+      pattern: "^[a-z0-9-]+(?:\\.[a-z0-9-]+)*$",
       description: "ID retornado na busca."
 
     @impl true

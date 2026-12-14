@@ -32,6 +32,23 @@ VAGAS_POSTING_GUARD="$HOME/Dev/ai-job-search/tools/posting_guard.py" \
   python3 -B test/support/stdio_probe.py --international
 ```
 
+## Lote internacional candidato
+
+**Proposta para uma execução separada, sem ativação:** `reacher` → `careers.mural` e `supabase` → `sardine`. Reacher é um produto interessante, mas o exemplo confirma LATAM sem nomear Brasil. O recorte global da Supabase não confirma contratação no Brasil; Sardine tem um exemplo brasileiro com Curitiba, ainda que sênior. A troca se baseia na evidência geográfica e de produto, não no `unavailable` da primeira execução. As duas fontes ficam no registro e na allowlist para reconsideração. Mantêm-se Sezzle, Canonical, Ascertain, Canals, Infisical e Savvy Wealth.
+
+| Candidata | Portal, fonte e evidência | Termos e pendências |
+| --- | --- | --- |
+| Mural (pagamentos) | A [página da empresa](https://muralpay.com/company) leva ao Ashby [`careers.mural`](https://jobs.ashbyhq.com/careers.mural). O [exemplo de Software Engineer LATAM](https://jobs.ashbyhq.com/careers.mural/19fba987-25ba-46be-a831-e94f2ad11598) descreve full stack React/TypeScript, integrações e pagamentos. Marcado remoto, lista São Paulo entre as cidades, não Curitiba. Diz que a contratação é inicial, sem afirmar ordem. | Os [termos do usuário](https://muralpay.com/legal/end-user-terms) tratam do produto; a [política de privacidade](https://muralpay.com/legal/privacy-policy) também cobre contatos de emprego. Nenhum autoriza extrair HTML, guardar cópias ou republicar. Testar apenas o `GET` público do Ashby; confirmar alcance geográfico, contratação a partir de Curitiba e nível antes de priorizar. |
+| Sardine | A [página de carreiras](https://www.sardine.ai/careers) usa Ashby [`sardine`](https://jobs.ashbyhq.com/sardine). O [exemplo de backend sênior](https://jobs.ashbyhq.com/sardine/301662be-e7ab-4827-936a-13fe02add4aa) declara remoto no Brasil, limitado a cidades nomeadas, incluindo Curitiba; pede 7+ anos. Evidência para a trilha ambiciosa, não para pleno nem para todo o país. | A [política de privacidade](https://www.sardine.ai/privacy-policy) distingue candidatura do produto; não foi localizada autorização separada de coleta do HTML ou republicação. O teste proposto é somente o `GET` público do Ashby; checar as condições de cada vaga e se o board acrescenta vagas pleno/integráveis, além de sênior. |
+
+Nos dois casos, usar a [API pública do Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) e o link atribuído ao empregador, seguindo as [políticas do provedor](https://www.ashbyhq.com/resources/terms-and-policies) quando aplicáveis. Considerar o anúncio listado apenas quando `isListed: true` vier do board oficial; `publishedAt` é última publicação, não primeira. Sem data verificável, usar `undated`; data de índice ou coleta não substitui a API. Os exemplos servem como evidência de aderência, não de abertura atual. Não consultar plataforma de produto, formulário, compensação ou portal HTML no piloto.
+
+**Pedido de aprovação para uma execução:** `--candidate-international` em subprocesso isolado, com **oito listagens** e até **cinco detalhes**, **13 GETs no máximo**:
+
+- `boards-api.greenhouse.io/v1/boards/{board}/jobs` para `sezzle,canonical`; detalhes apenas no mesmo caminho seguido de `/{id}`, para IDs recebidos.
+- `api.ashbyhq.com/posting-api/job-board/{board}` para `ascertain,canals,infisical,savvy,careers.mural,sardine`.
+- Sem juntar com o lote Brasil, sem credenciais, dados privados, redirecionamentos ou retentativa. Cache, guard e pausas existentes. Compare pelo [mesmo critério de utilidade](fontes.md#como-comparar-os-lotes).
+
 ## Próximas candidatas (não habilitadas)
 
 | Empresa | Motivo para acompanhar | Próximo passo |
@@ -41,8 +58,10 @@ VAGAS_POSTING_GUARD="$HOME/Dev/ai-job-search/tools/posting_guard.py" \
 | [Sourcegraph](https://sourcegraph.com/jobs) | Ferramentas para desenvolvedores; a página indica Greenhouse `sourcegraph91`. | Conferir vagas elegíveis ao Brasil por cargo; não inferir do modelo distribuído. |
 | [Zapier](https://zapier.com/jobs) | Automação de produto; carreira remota com [board Ashby](https://jobs.ashbyhq.com/zapier). | Validar recortes por vaga e termos antes de incluir. |
 | [Mashgin](https://www.mashgin.com/careers) | Produto de checkout; [anúncio de Full Stack remoto em Curitiba](https://jobs.lever.co/mashgin/f82e7b37-9e91-416e-97b6-64449ab28f48). | Avaliar a [API de listagem do Lever](https://github.com/lever/postings-api) e disponibilidade de data, sem substituir pela data de coleta. |
+| [CarOnSale](https://www.caronsale.com/en/careers) | Marketplace automotivo, produto fora de fintech. O [exemplo de backend remoto no Brasil](https://job-boards.eu.greenhouse.io/caronsale/jobs/4949286101) pede 8+ anos e menciona contrato freelance. | Observação manual na trilha sênior. Confirmar regime e presença no portal; o host europeu não faz parte deste piloto. |
 | [dLocal](https://www.dlocal.com/careers/) | Fintech uruguaia com operações no Brasil. | O portal indicou transição para Nodi; confirmar se existe uma API pública apropriada, sem reutilizar URLs antigas do Lever. |
 | [PostHog](https://posthog.com/careers) | Produto de analytics, código aberto e equipe remota; boa pista para engenharia voltada ao produto. | Portal próprio, sem vínculo confirmado com um dos adaptadores atuais; consulta manual por região. |
+| [Nango](https://nango.dev/careers/) | Ferramenta para desenvolvedores e integrações B2B; o portal liga ao Ashby [`Nango`](https://jobs.ashbyhq.com/Nango). Os exemplos revisados foram Developer Relations remoto limitado aos EUA e Product Engineer híbrido em São Francisco. A política da empresa descreve equipe remota global, não uma vaga contratável no Brasil. | **Acompanhar sem ativar.** O [termo da Nango](https://nango.dev/terms) é do produto, não uma licença de extração. Confirmar escopo da vaga e o slug exato documentado no endpoint antes de testar; na API pública, só `isListed: true` e `publishedAt` como última publicação. Candidato a ocupar a posição de `canals` num futuro rodízio, só após evidência por vaga de Brasil remoto; não se junta a nenhum lote nem entra na allowlist agora. |
 | [Speechify](https://speechify.com/careers/) | Produto de áudio; [exemplo de engenharia com Curitiba no título](https://job-boards.greenhouse.io/speechify/jobs/5974753004). | Confirmar escopo geográfico e termos do board antes de ativar. |
 
 ## Não automatizar por enquanto
@@ -64,5 +83,6 @@ Os anúncios abaixo ajudam na busca manual. As cláusulas de coleta dos respecti
 
 - **.NET por consultorias nearshore, separadas de produto próprio:** [CodeRoad](https://job-boards.greenhouse.io/coderoad/jobs/4377865009), [Nortal/Nearsure](https://job-boards.greenhouse.io/nearsure) e [Truelogic](https://jobs.ashbyhq.com/truelogic/fd49f0c7-396e-4179-8a4e-427b1ce851fb) já anunciaram C#/.NET para LATAM. Verificar se é vaga de projeto aberto ou apenas banco de talentos e confirmar a contratação no Brasil. Não fazem parte do lote.
 - **Remote-first sem evidência suficiente para priorizar Brasil:** [n8n](https://n8n.io/careers/), [Linear](https://linear.app/careers) e [Render](https://render.com/careers) têm produto próprio e indicam o Ashby. Rever a geografia das vagas quando houver uma pista concreta; no caso da n8n, o portal destaca Europa, Reino Unido e alguns locais nos EUA.
+- **Diversidade por rodízio, não por volume:** VTEX e Olist são pistas de e-commerce, QuintoAndar de proptech, Ascertain de saúde, Arcotech de educação, Salvy de telecom, Canals de software para distribuidores/logística, Infisical e Nango de ferramentas para desenvolvedores, RD Station de SaaS B2B. Isso não confirma vaga aberta nem autoriza adicionar boards. A prioridade continua sendo produto direto, stack e geografia.
 
 Para continuar a expansão sem prejudicar a cobertura, validar lotes separadamente. Só mudar o conjunto ativo depois de conferir as contagens, o guard e o detalhe em anúncios reais; não misturar listas nem aumentar o orçamento para compensar um lote vazio.

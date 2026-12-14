@@ -56,7 +56,7 @@ defmodule VagasMcp.FoundingTest do
       |> Triage.public(10)
 
     assert [%{"title" => "Founding Backend Engineer", "founding_signal" => "title_only"}] =
-             result["recent"]
+             result["ambitious"]
 
     assert result["blocked_by_guard"] == 1
   end

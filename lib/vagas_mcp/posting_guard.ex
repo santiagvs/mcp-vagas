@@ -27,6 +27,8 @@ defmodule VagasMcp.PostingGuard do
   runpy.run_path(path, run_name="__main__")
   """
 
+  def max_input_bytes, do: @max_input
+
   def available?(path) when is_binary(path) do
     Path.type(path) == :absolute and Path.basename(path) == "posting_guard.py" and
       File.regular?(path) and File.regular?(Path.join(Path.dirname(path), "page_decode.py")) and

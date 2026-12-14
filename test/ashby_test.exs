@@ -68,8 +68,10 @@ defmodule VagasMcp.AshbyTest do
     assert posting.required == [{0, ".NET"}]
     assert posting.preferred == [{0, "Azure"}]
 
-    assert [{%{published_at: nil, region: :eligible}, _}, {%{region: :unknown}, _}] =
+    assert [{%{published_at: nil, region: :eligible}, _}] =
              triage.undated
+
+    assert [{%{published_at: nil, region: :unknown}, _}] = triage.location_review
   end
 
   test "allows only configured API paths without queries or extra segments" do

@@ -1,0 +1,27 @@
+defmodule VagasMcp.StdioDeadlineFixtureGuard do
+  def available?("fixture"), do: true
+  def clean("fixture", _, text), do: {:ok, text}
+end
+
+alias VagasMcp.{Boards, Live, Server, StdioDeadlineFixtureGuard}
+
+ok = Boards.url(:ashby, "sardine")
+slow = Boards.url(:ashby, "careers.mural")
+
+get = fn
+  ^ok -> {:ok, %{"apiVersion" => "1", "jobs" => []}}
+  ^slow -> Process.sleep(:infinity)
+end
+
+config = {:ok, %{ashby: [{"sardine", "Sardine"}, {"careers.mural", "Mural"}]}, "fixture"}
+
+{:ok, _} =
+  GenServer.start_link(
+    Live,
+    {config, get, StdioDeadlineFixtureGuard, fn -> ~U[2026-12-13 12:00:00Z] end,
+     budget: 200, grace: 20, get_reserve: 1, guard_reserve: 1},
+    name: Live
+  )
+
+System.put_env("VAGAS_SOURCE", "boards")
+Snodo.Transport.Stdio.serve(Server.runtime(), request_timeout: 2_000)

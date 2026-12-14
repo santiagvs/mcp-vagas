@@ -105,14 +105,19 @@ defmodule VagasMcp.TriageTest do
     assert result.excluded == %{"role" => 1, "role_unverified" => 1}
     assert result.blocked_by_guard == 1
 
+    public = Triage.public(result, 20)
+
     assert [
              %{
                "id" => "backend-duty",
                "role" => "software_engineer",
                "backend_evidence" => "description"
-             },
+             }
+           ] = public["ambitious"]
+
+    assert [
              %{"id" => "hybrid-role", "role" => "full_stack", "backend_evidence" => "title"}
-           ] = Triage.public(result, 20)["recent"]
+           ] = public["recent"]
   end
 
   test "only the private view suppresses applied jobs and compares evidence by requirement type" do

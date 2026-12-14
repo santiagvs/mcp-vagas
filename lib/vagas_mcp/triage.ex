@@ -5,6 +5,7 @@ defmodule VagasMcp.Triage do
   @roles [:software_engineer, :backend, :product_engineer, :full_stack]
   @windows [7, 14, 30]
   @default_window 7
+  @buckets [:recent, :undated, :ambitious, :location_review]
 
   def roles, do: Enum.map(@roles, &Atom.to_string/1)
   def max_window, do: List.last(@windows)
@@ -37,9 +38,10 @@ defmodule VagasMcp.Triage do
               :location
 
             role != nil and is_nil(Roles.evidence(posting, role)) ->
-              if Roles.title_priority(posting, role) == 1 and is_nil(posting.description),
-                do: :role_unverified,
-                else: :role
+              if Roles.title_priority(posting, role) == 1 and
+                   not Posting.description_checked?(posting),
+                 do: :role_unverified,
+                 else: :role
 
             founding_only and is_nil(Posting.founding_signal(posting)) ->
               :no_founding_signal
@@ -63,28 +65,28 @@ defmodule VagasMcp.Triage do
     # search needs those identities to recognize applications made to another copy.
     groups = entries |> Enum.reverse() |> Enum.reduce([], &group/2)
 
-    %{
-      recent: select(groups, :recent),
-      undated: select(groups, :undated),
+    Map.merge(classify_groups(groups), %{
       blocked_by_guard: length(rejected),
       excluded: excluded,
       excluded_by_board: excluded_by_board,
       window_days: window,
       duplicates_removed: length(entries) - length(groups)
-    }
+    })
   end
 
   def public(result, limit) do
-    recent = Enum.take(result.recent, limit)
-    undated = Enum.take(result.undated, limit - length(recent))
+    {buckets, left} =
+      Enum.map_reduce(@buckets, limit, fn bucket, left ->
+        postings = Enum.take(Map.fetch!(result, bucket), left)
+        visible = Enum.map(postings, fn {posting, _keys} -> Posting.public(posting) end)
+        {{Atom.to_string(bucket), visible}, left - length(visible)}
+      end)
 
-    %{
-      "recent" => Enum.map(recent, fn {posting, _keys} -> Posting.public(posting) end),
-      "undated" => Enum.map(undated, fn {posting, _keys} -> Posting.public(posting) end),
+    Map.merge(Map.new(buckets), %{
       "blocked_by_guard" => result.blocked_by_guard,
       "window_days" => result.window_days,
-      "truncated" => length(result.recent) + length(result.undated) > limit
-    }
+      "truncated" => Enum.sum_by(@buckets, &length(Map.fetch!(result, &1))) > limit - left
+    })
   end
 
   def board_key(posting) do
@@ -93,13 +95,16 @@ defmodule VagasMcp.Triage do
   end
 
   def private(result, profile, history) do
-    %{
+    buckets =
+      Map.new(@buckets, fn bucket ->
+        {Atom.to_string(bucket), private_bucket(Map.fetch!(result, bucket), profile, history)}
+      end)
+
+    Map.merge(buckets, %{
       "history_checked" => match?(%MapSet{}, history),
       "profile_checked" => is_map(profile),
-      "recent" => private_bucket(result.recent, profile, history),
-      "undated" => private_bucket(result.undated, profile, history),
       "blocked_by_guard" => result.blocked_by_guard
-    }
+    })
   end
 
   defp private_bucket(entries, profile, history) do
@@ -144,18 +149,29 @@ defmodule VagasMcp.Triage do
     [{best, keys} | independent]
   end
 
-  defp select(groups, bucket) do
+  defp classify_groups(groups) do
     groups
-    |> Enum.filter(fn {{_, group_bucket}, _keys} -> group_bucket == bucket end)
     |> Enum.sort_by(fn {entry, _keys} -> rank(entry) end)
-    |> Enum.map(fn {{posting, _bucket}, keys} -> {posting, keys} end)
+    |> Enum.group_by(
+      fn {{posting, date}, _keys} ->
+        cond do
+          Posting.location_issue(posting) -> :location_review
+          Posting.ambitious?(posting) -> :ambitious
+          true -> date
+        end
+      end,
+      fn {{posting, _date}, keys} -> {posting, keys} end
+    )
+    |> then(fn classified -> Map.new(@buckets, &{&1, Map.get(classified, &1, [])}) end)
   end
+
+  def visible(result), do: Enum.flat_map(@buckets, &Map.fetch!(result, &1))
 
   defp rank({posting, bucket}) do
     time =
       if bucket == :recent, do: -DateTime.to_unix(posting.published_at, :microsecond), else: 0
 
-    {if(bucket == :recent, do: 0, else: 1), location_rank(posting), time, posting.id}
+    {location_rank(posting), if(bucket == :recent, do: 0, else: 1), time, posting.id}
   end
 
   defp publication_bucket(
@@ -175,18 +191,20 @@ defmodule VagasMcp.Triage do
 
   defp publication_bucket(_posting, _now, _window), do: :undated
 
-  defp location_rank(%{modality: :remote, region: :eligible}), do: 0
-  defp location_rank(%{modality: :remote, region: :unknown}), do: 1
   defp location_rank(%{region: :excluded}), do: :excluded
 
-  defp location_rank(%{modality: modality, location: location})
-       when modality in [:hybrid, :onsite] do
-    if Regex.match?(~r/\bcuritiba\b/iu, location), do: 2, else: :excluded
+  defp location_rank(%Posting{} = posting) do
+    if Posting.location_issue(posting), do: 2, else: confirmed_location_rank(posting)
   end
 
-  defp location_rank(%{modality: :unknown, region: :unknown, source: source})
-       when source in ["greenhouse", "ashby"],
-       do: 3
+  defp confirmed_location_rank(%{modality: :remote, region: :eligible}), do: 0
 
-  defp location_rank(_posting), do: :excluded
+  defp confirmed_location_rank(%{modality: modality, location: location, location_claims: claims})
+       when modality in [:hybrid, :onsite] do
+    if Regex.match?(~r/\bcuritiba\b/iu, location) or match?(%{"body_city" => "Curitiba"}, claims),
+      do: 1,
+      else: :excluded
+  end
+
+  defp confirmed_location_rank(_posting), do: :excluded
 end
