@@ -1,0 +1,41 @@
+alias VagasMcp.{Boards, GuardWorkers, Live, NativePostingGuard, Server}
+
+{:ok, _} = Application.ensure_all_started(:vagas_mcp)
+
+now = ~U[2026-12-14 12:00:00Z]
+published = "2026-12-13T12:00:00Z"
+greenhouse = Boards.url(:greenhouse, "vtex")
+ashby = Boards.url(:ashby, "nubank")
+large = String.duplicate("<p>Backend, serviços e infraestrutura &amp; dados no Brasil.</p>", 1300)
+
+body = %{
+  greenhouse => %{
+    "jobs" => for(id <- 1..3, do: %{"id" => id, "title" => "Backend Engineer GH #{id}",
+      "location" => %{"name" => "Remote Brazil"}})
+  },
+  "#{greenhouse}/1" => %{"id" => 1, "first_published" => published, "content" => large},
+  "#{greenhouse}/2" => %{"id" => 2, "first_published" => published,
+    "content" => "&lt;p&gt;Clean&lt;/p&gt;&lt;p hidden&gt;FIXTURE_PRIVATE_MARKER&lt;/p&gt;"},
+  "#{greenhouse}/3" => %{"id" => 3, "first_published" => published,
+    "content" => String.duplicate("x", 96 * 1024 + 1)},
+  ashby => %{"apiVersion" => "1", "jobs" => [
+    %{"isListed" => true, "title" => "Backend Engineer Ashby 1", "location" => "Remote Brazil",
+      "workplaceType" => "Remote", "publishedAt" => published,
+      "jobUrl" => "https://jobs.ashbyhq.com/nubank/a0000000-0000-4000-8000-000000000001",
+      "descriptionHtml" => large}
+  ]}
+}
+
+config = {:ok, %{greenhouse: [{"vtex", "Fixture GH"}], ashby: [{"nubank", "Fixture Ashby"}]}, :native}
+get = fn url -> {:ok, Map.fetch!(body, url)} end
+
+{:ok, _} = GuardWorkers.start_link()
+true = NativePostingGuard.available?(:native)
+{:ok, _} =
+  GenServer.start_link(
+    Live,
+    {config, get, NativePostingGuard, fn -> now end},
+    name: Live
+  )
+
+Snodo.Transport.Stdio.serve(Server.runtime())

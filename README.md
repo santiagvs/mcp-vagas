@@ -83,6 +83,8 @@ Na sessão do OpenCode que tiver `vagas` configurado, use `/mcps` para verificar
 
 O servidor inicia por `stdio` como no modo simulado. Para o modo real, forneça localmente o `posting_guard.py` canônico compatível e seu `page_decode.py`: esses arquivos **não vêm com o clone**. Sem o guard, nenhuma vaga externa é liberada e não há consulta à rede.
 
+A [integração nativa em Elixir](docs/guard-nativo.md) está disponível nesta branch para revisão offline, sem mudar o guard usado pelo OpenCode.
+
 A configuração usada no piloto local de `vagas` recebeu:
 
 | Variável de ambiente | Valor no `ai-job-search` |

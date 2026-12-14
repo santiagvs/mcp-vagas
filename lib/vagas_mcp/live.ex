@@ -1,7 +1,19 @@
 defmodule VagasMcp.Live do
   @moduledoc false
   use GenServer
-  alias VagasMcp.{Boards, HTTPS, Posting, PostingGuard, RefreshRun, SourcePause, Triage}
+
+  alias VagasMcp.{
+    Boards,
+    GuardWorkers,
+    HTTPS,
+    NativePostingGuard,
+    Posting,
+    PostingGuard,
+    RefreshRun,
+    SourcePause,
+    Triage
+  }
+
   alias VagasMcp.Sources.{Ashby, Batch, Greenhouse, Gupy, GupyHTTP}
 
   @providers [greenhouse: Greenhouse, ashby: Ashby, gupy: Gupy]
@@ -12,14 +24,31 @@ defmodule VagasMcp.Live do
 
   def enabled?, do: System.get_env("VAGAS_SOURCE") in ["greenhouse", "boards", "gupy"]
 
-  def start_link,
-    do:
+  def start_link do
+    {source_config, guard} =
+      case config() do
+        {:ok, boards, guard, argument} -> {{:ok, boards, argument}, guard}
+        {:error, _} = error -> {error, PostingGuard}
+      end
+
+    with :ok <- start_guard(guard) do
       GenServer.start_link(
         __MODULE__,
-        {config(), &HTTPS.get/1, PostingGuard, &DateTime.utc_now/0,
+        {source_config, &HTTPS.get/1, guard, &DateTime.utc_now/0,
          pause_dir: SourcePause.directory(), log_requests: true},
         name: __MODULE__
       )
+    end
+  end
+
+  defp start_guard(NativePostingGuard) do
+    case GuardWorkers.start_link() do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  defp start_guard(_), do: :ok
 
   def search(arguments, server \\ __MODULE__) do
     options = Triage.tool_options(arguments)
@@ -103,14 +132,14 @@ defmodule VagasMcp.Live do
 
   def sources do
     case config() do
-      {:ok, boards, path} ->
-        available = PostingGuard.available?(path)
+      {:ok, boards, guard, argument} ->
+        available = guard.available?(argument)
         gupy? = Map.has_key?(boards, :gupy)
 
         %{
           "mode" => "live",
           "network_sources_enabled" => available,
-          "guard" => if(available, do: "canonical", else: "unavailable"),
+          "guard" => guard_status(guard, available),
           "sources" =>
             for {provider, _adapter} <- @providers,
                 {board, company} <- Map.get(boards, provider, []) do
@@ -146,6 +175,10 @@ defmodule VagasMcp.Live do
         }
     end
   end
+
+  defp guard_status(_, false), do: "unavailable"
+  defp guard_status(PostingGuard, true), do: "canonical"
+  defp guard_status(NativePostingGuard, true), do: "native"
 
   @impl true
   def init({config, get, guard, clock}), do: init({config, get, guard, clock, []})
@@ -547,20 +580,29 @@ defmodule VagasMcp.Live do
 
   defp config do
     mode = System.get_env("VAGAS_SOURCE")
-    path = System.get_env("VAGAS_POSTING_GUARD")
 
-    if mode == "gupy" do
-      {:ok, %{gupy: [Gupy.board()]}, path}
-    else
-      ashby_selection = if mode == "boards", do: System.get_env("VAGAS_ASHBY_BOARDS")
-
-      with true <- is_binary(path),
-           {:ok, boards} <-
-             Boards.configured(System.get_env("VAGAS_GREENHOUSE_BOARDS"), ashby_selection) do
-        {:ok, boards, path}
-      else
-        _ -> {:error, :invalid_config}
-      end
+    with {:ok, guard, argument} <- configured_guard(),
+         {:ok, boards} <- configured_boards(mode, argument) do
+      {:ok, boards, guard, argument}
     end
   end
+
+  defp configured_guard do
+    path = System.get_env("VAGAS_POSTING_GUARD")
+
+    case System.get_env("VAGAS_GUARD_BACKEND") do
+      backend when backend in [nil, "python"] -> {:ok, PostingGuard, path}
+      "native" when path == nil -> {:ok, NativePostingGuard, :native}
+      _ -> {:error, :invalid_config}
+    end
+  end
+
+  defp configured_boards("gupy", _), do: {:ok, %{gupy: [Gupy.board()]}}
+
+  defp configured_boards(mode, argument) when is_binary(argument) or argument == :native do
+    ashby_selection = if mode == "boards", do: System.get_env("VAGAS_ASHBY_BOARDS")
+    Boards.configured(System.get_env("VAGAS_GREENHOUSE_BOARDS"), ashby_selection)
+  end
+
+  defp configured_boards(_, _), do: {:error, :invalid_config}
 end
